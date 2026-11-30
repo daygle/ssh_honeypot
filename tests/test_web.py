@@ -100,6 +100,7 @@ def test_security_headers_and_csp_nonce(client):
 
     assert res.headers["x-content-type-options"] == "nosniff"
     assert res.headers["x-frame-options"] == "DENY"
+    assert res.headers["cache-control"] == "no-store"
     csp = res.headers["content-security-policy"]
     nonce = csp.split("'nonce-", 1)[1].split("'", 1)[0]
     assert f'<script nonce="{nonce}">' in res.text

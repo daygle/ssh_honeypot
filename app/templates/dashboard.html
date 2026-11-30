@@ -735,11 +735,16 @@
     const d = tsToDate(ts);
     if (!d || isNaN(d.getTime())) return '-';
     const zone = activeTimezone || 'UTC';
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
-      weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
-      hourCycle: 'h23', timeZoneName: 'short'
-    }).formatToParts(d).reduce((acc, part) => ({ ...acc, [part.type]: part.value }), {});
+    let parts;
+    try {
+      parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit',
+        weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hourCycle: 'h23', timeZoneName: 'short'
+      }).formatToParts(d).reduce((acc, part) => ({ ...acc, [part.type]: part.value }), {});
+    } catch (_) {
+      return '-';
+    }
     const values = {
       '%Y': parts.year, '%m': parts.month, '%d': parts.day,
       '%H': parts.hour, '%M': parts.minute, '%S': parts.second,
@@ -752,7 +757,9 @@
 
   function fmtRel(ts) {
     if (!ts) return 'Never';
-    const diff = Math.max(0, Date.now() - Date.parse(ts.endsWith('Z') ? ts : ts + 'Z'));
+    const parsed = Date.parse(ts.endsWith('Z') ? ts : ts + 'Z');
+    if (!Number.isFinite(parsed)) return 'Never';
+    const diff = Math.max(0, Date.now() - parsed);
     const mins = Math.floor(diff / 60000);
     if (mins < 1) return 'just now';
     if (mins < 60) return mins + (activeRelativeFormat === 'verbose' ? ' minutes' : 'm') + ' ago';
@@ -796,7 +803,7 @@
         settingsPanel.toggleAttribute('hidden', open);
       });
       document.addEventListener('click', (e) => {
-        if (!settingsPanel.classList.contains('hidden') &&
+        if (!settingsPanel.hidden &&
             !settingsPanel.contains(e.target) &&
             !settingsToggle.contains(e.target)) {
           settingsToggle.setAttribute('aria-expanded', 'false');
@@ -829,7 +836,13 @@
     const savePreference = (key, value) => { try { localStorage.setItem(key, value); } catch (_) { /* preferences still work until reload */ } };
     const savedFormat = getPreference(FORMAT_KEY);
     if ([...formatSelect.options].some((option) => option.value === savedFormat)) formatSelect.value = savedFormat;
-    const savedZone = getPreference(TIMEZONE_KEY) || browserZone;
+    let savedZone = getPreference(TIMEZONE_KEY) || browserZone;
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: savedZone });
+    } catch (_) {
+      // A tampered or no-longer-supported zone must not break rendering.
+      savedZone = 'UTC';
+    }
     if (![...timezoneSelect.options].some((option) => option.value === savedZone)) {
       const option = document.createElement('option');
       option.value = savedZone;
