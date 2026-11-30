@@ -2,19 +2,27 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import logging
 import secrets
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import parse_qs, urlencode
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    StreamingResponse,
+)
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from datetime import datetime, timezone
 
 from . import config, db, honeypot
 
@@ -40,19 +48,10 @@ def _jinja_datefmt(ts: str, fmt: str | None = None) -> str:
         dt = datetime.strptime(clean, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
     except ValueError:
         return ts
-    format = fmt or config.DATE_FORMAT
-    return dt.strftime(format)
-
-
-def _jinja_title(value: str) -> str:
-    """Title-case an event label for display (connect -> Connect)."""
-    if not value:
-        return value
-    return value.title()
+    return dt.strftime(fmt or config.DATE_FORMAT)
 
 
 templates.filters["datefmt"] = _jinja_datefmt
-templates.filters["title"] = _jinja_title
 
 
 PASSWORD_HASH_ITERATIONS = 310_000
@@ -100,7 +99,6 @@ def admin_auth(request: Request) -> bool:
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Basic "):
         return False
-    import base64
     try:
         decoded = base64.b64decode(auth.split(" ", 1)[1], validate=True).decode("utf-8")
         user, sep, password = decoded.partition(":")
@@ -125,13 +123,29 @@ def dashboard_auth_error() -> HTMLResponse:
     )
 
 
+def json_error(
+    status_code: int,
+    detail: str,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"detail": detail}, headers=headers)
+
+
 def api_auth_error() -> Response:
-    from fastapi.responses import JSONResponse
-    return JSONResponse(
-        status_code=401,
-        content={"detail": "dashboard authentication required"},
-        headers={"WWW-Authenticate": 'Basic realm="Daygle Dashboard", charset="UTF-8"'},
+    return json_error(
+        401,
+        "dashboard authentication required",
+        {"WWW-Authenticate": 'Basic realm="Daygle Dashboard", charset="UTF-8"'},
     )
+
+
+def _admin_guard(request: Request) -> JSONResponse | None:
+    """Gate admin-only endpoints: 404 when disabled, 401 without valid auth."""
+    if not admin_enabled():
+        return json_error(404, "admin endpoints disabled")
+    if not admin_auth(request):
+        return json_error(401, "admin auth required")
+    return None
 
 
 def dashboard_requires_auth(request: Request) -> bool:
@@ -212,13 +226,20 @@ async def security_headers(request: Request, call_next: Callable[[Request], Awai
     response = await call_next(request)
     for name, value in SECURITY_HEADERS.items():
         response.headers.setdefault(name, value)
+    # Dashboard data is auth-gated and may contain attacker-supplied text, so no
+    # browser or intermediary cache should retain it.
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
 def valid_setup_token(request: Request) -> bool:
     expected = db.setup_token()
     supplied = request.query_params.get("key", "")
-    return bool(expected and supplied and secrets.compare_digest(expected, supplied))
+    return bool(
+        expected
+        and supplied
+        and secrets.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8"))
+    )
 
 
 @app.get("/setup", response_class=HTMLResponse)
@@ -246,7 +267,9 @@ async def setup_admin(request: Request) -> Any:
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     submitted_token = values.get("setup_key", [""])[0]
     expected_token = db.setup_token()
-    if not expected_token or not secrets.compare_digest(expected_token, submitted_token):
+    if not expected_token or not secrets.compare_digest(
+        expected_token.encode("utf-8"), submitted_token.encode("utf-8")
+    ):
         return HTMLResponse("This setup link is invalid or has expired.", status_code=404, headers={"Cache-Control": "no-store"})
     username = values.get("username", [""])[0].strip()
     password = values.get("password", [""])[0]
@@ -282,14 +305,13 @@ def dashboard(request: Request) -> Any:
         return dashboard_auth_error()
     nonce = secrets.token_urlsafe(16)
     stats = db.get_summary()
-    if admin_enabled():
-        db.ensure_default_retention_days()
+    admin = admin_enabled()
+    days = db.ensure_default_retention_days() if admin else db.retention_days()
     retention = {
-        "enabled": db.retention_days() > 0,
-        "days": db.retention_days(),
-        "older_than": db.count_events_older_than_days(db.retention_days()),
-        "admin_enabled": admin_enabled(),
-        "hours_legacy": config.RETENTION_HOURS,
+        "enabled": days > 0,
+        "days": days,
+        "older_than": db.count_events_older_than_days(days),
+        "admin_enabled": admin,
     }
     html = templates.get_template("dashboard.html").render(
         stats=stats,
@@ -339,12 +361,9 @@ def admin_purge(request: Request) -> Any:
 
     Returns the counts of rows removed for each action.
     """
-    if not admin_enabled():
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=404, content={"detail": "admin endpoints disabled"})
-    if not admin_auth(request):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=401, content={"detail": "admin auth required"})
+    denied = _admin_guard(request)
+    if denied:
+        return denied
 
     older_than = request.query_params.get("older_than_hours")
     older_hours: int | None = None
@@ -352,7 +371,9 @@ def admin_purge(request: Request) -> Any:
         try:
             older_hours = int(older_than)
         except ValueError:
-            return {"error": "older_than_hours must be an integer"}
+            return json_error(400, "older_than_hours must be an integer")
+        if older_hours < 1:
+            return json_error(400, "older_than_hours must be >= 1")
 
     ips_raw = request.query_params.get("ips", "")
     ips = [ip.strip() for ip in ips_raw.split(",") if ip.strip()] if ips_raw else []
@@ -399,36 +420,32 @@ async def admin_update_retention(request: Request) -> Any:
     GUI retention window; it does not purge automatically (use /api/events with
     older_than_hours, or the Purge now button, to remove old events).
     """
-    if not admin_enabled():
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=404, content={"detail": "admin endpoints disabled"})
-    if not admin_auth(request):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=401, content={"detail": "admin auth required"})
+    denied = _admin_guard(request)
+    if denied:
+        return denied
 
     if not request.headers.get("content-type", "").split(";", 1)[0].strip().lower() == "application/json":
-        return {"error": "content-type must be application/json"}
+        return json_error(415, "content-type must be application/json")
 
     body = await request.body()
     if len(body) > 4096:
-        return {"error": "request body is too large"}
-    import json
+        return json_error(413, "request body is too large")
     try:
         data = json.loads(body.decode("utf-8", errors="replace"))
     except ValueError:
-        return {"error": "invalid json"}
+        return json_error(400, "invalid json")
 
     raw = data.get("retention_days") if isinstance(data, dict) else None
     if raw is None:
-        return {"error": "retention_days is required"}
+        return json_error(400, "retention_days is required")
     try:
         days = int(raw)
     except (TypeError, ValueError):
-        return {"error": "retention_days must be an integer"}
+        return json_error(400, "retention_days must be an integer")
     if days < 0:
-        return {"error": "retention_days must be >= 0"}
-    if days > 0 and days > 9999:
-        return {"error": "retention_days must be <= 9999"}
+        return json_error(400, "retention_days must be >= 0")
+    if days > 9999:
+        return json_error(400, "retention_days must be <= 9999")
 
     db.set_retention_days(days)
     return {
@@ -441,31 +458,21 @@ async def admin_update_retention(request: Request) -> Any:
 @app.delete("/api/events/all")
 def admin_delete_all_events(request: Request) -> Any:
     """Admin-only deletion of the entire event history."""
-    if not admin_enabled():
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=404, content={"detail": "admin endpoints disabled"})
-    if not admin_auth(request):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=401, content={"detail": "admin auth required"})
-    with db._connect() as conn:
-        cur = conn.execute("DELETE FROM events")
-        deleted = int(cur.rowcount)
-    return {"ok": True, "deleted": deleted}
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    return {"ok": True, "deleted": db.delete_all_events()}
 
 
 @app.delete("/api/events/{event_id:int}")
 def admin_delete_event(request: Request, event_id: int) -> Any:
     """Admin-only delete of a single event by id."""
-    if not admin_enabled():
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=404, content={"detail": "admin endpoints disabled"})
-    if not admin_auth(request):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=401, content={"detail": "admin auth required"})
+    denied = _admin_guard(request)
+    if denied:
+        return denied
     ok = db.delete_event(event_id)
     if not ok:
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=404, content={"detail": "event not found"})
+        return json_error(404, "event not found")
     return {"deleted": event_id, "ok": True}
 
 

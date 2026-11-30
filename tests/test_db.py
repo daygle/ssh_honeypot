@@ -85,6 +85,16 @@ def test_events_csv_neutralises_formula_injection():
     assert ",root,'-," in lines[2]
 
 
+def test_delete_events_for_ips_reports_only_deleted_rows():
+    # Prior writes on this thread's connection must not inflate the count.
+    for _ in range(3):
+        db.record_event("connect", "203.0.113.9")
+    db.record_event("connect", "198.51.100.7")
+
+    assert db.delete_events_for_ips(["203.0.113.9"]) == 3
+    assert db.blocklist_text().splitlines() == ["198.51.100.7"]
+
+
 def test_events_csv_streams_in_batches():
     for i in range(5):
         db.record_event("connect", f"203.0.113.{i}")

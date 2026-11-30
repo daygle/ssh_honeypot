@@ -47,6 +47,9 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # database (or the dashboard) with megabyte-sized usernames or banners.
 MAX_FIELD_LEN = 512
 
+# Default event-retention window, in days.
+DEFAULT_RETENTION_DAYS = 30
+
 CSV_HEADER = ("timestamp_utc", "ip", "ip_port", "event", "username", "detail", "client_version")
 
 # Spreadsheet apps evaluate cells starting with these as formulas.
@@ -152,7 +155,7 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
             not state
             or state["value"] != "required"
             or not stored_token
-            or not secrets.compare_digest(stored_token["value"], token)
+            or not secrets.compare_digest(stored_token["value"].encode("utf-8"), token.encode("utf-8"))
         ):
             conn.rollback()
             return False
@@ -348,9 +351,17 @@ def delete_events_for_ips(ips: list[str]) -> int:
     """Delete all events whose source IP is in `ips`. Returns rows removed."""
     if not ips:
         return 0
+    placeholders = ", ".join("?" * len(ips))
     with _connect() as conn:
-        conn.execute("DELETE FROM events WHERE ip IN ({})".format(", ".join("?" * len(ips))), ips)
-        return int(conn.total_changes - getattr(conn, "_prev_total_changes", 0))
+        cur = conn.execute(f"DELETE FROM events WHERE ip IN ({placeholders})", ips)
+        return int(cur.rowcount)
+
+
+def delete_all_events() -> int:
+    """Delete the complete event history. Returns rows removed."""
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM events")
+        return int(cur.rowcount)
 
 
 def delete_events_older_than(hours: int) -> int:
@@ -371,9 +382,6 @@ def count_events_older_than(hours: int) -> int:
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime(TS_FORMAT)
     row = conn.execute("SELECT COUNT(*) AS c FROM events WHERE ts < ?", (cutoff,)).fetchone()
     return int(row["c"]) if row else 0
-
-
-DEFAULT_RETENTION_DAYS = 30
 
 
 def retention_days() -> int:
@@ -432,11 +440,3 @@ def count_events_older_than_days(days: int) -> int:
     if days <= 0:
         return 0
     return count_events_older_than(days * 24)
-
-
-def delete_events_older_than_days(days: int) -> int:
-    """Delete events older than `days` days. Returns rows removed."""
-    if days <= 0:
-        return 0
-    return delete_events_older_than(days * 24)
-

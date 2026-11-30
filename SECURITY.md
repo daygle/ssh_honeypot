@@ -32,9 +32,11 @@ intentional:
 
 - The decoy SSH service never authenticates anyone and never opens a shell - all
   credentials are rejected and only recorded as evidence.
-- The dashboard is intentionally unauthenticated by default (it contains honeypot
-  telemetry only). If you expose it publicly, put it behind a reverse proxy with
-  TLS and access control as described in the README.
+- A fresh install requires first-run admin setup, after which the dashboard and
+  data exports are protected by HTTP Basic auth. Databases from before that
+  feature with no admin credentials configured remain unauthenticated (they
+  contain honeypot telemetry only). If you expose the dashboard publicly, put it
+  behind a reverse proxy with TLS and access control as described in the README.
 - Recorded usernames and passwords are attacker guesses. Treat exports as
   sensitive data.
 - The container is deliberately hardened: unprivileged user, read-only

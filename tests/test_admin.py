@@ -36,7 +36,6 @@ def admin_client():
         config.WEB_ADMIN_PASS = real_pass
 
 
-
 @pytest.fixture()
 def seed_two_ips():
     db.record_event("connect", "203.0.113.9", 51234, client_version="SSH-2.0-libssh2_1.10")
@@ -121,6 +120,18 @@ class TestFirstRunAdminSetup:
                 "setup_key": "test-setup-key",
             }).status_code == 409
             assert db.admin_credentials()["username"] == "owner"
+
+    def test_non_ascii_setup_key_is_rejected_without_a_server_error(self, fresh_setup):
+        with TestClient(app) as c:
+            assert c.get("/setup?key=caf%C3%A9").status_code == 404
+            response = c.post("/setup", data={
+                "username": "owner",
+                "password": "a-long-first-run-password",
+                "password_confirm": "a-long-first-run-password",
+                "setup_key": "caf\u00e9",
+            })
+            assert response.status_code == 404
+            assert db.admin_setup_required()
 
     def test_setup_password_confirmation_required(self, fresh_setup):
         with TestClient(app) as c:
@@ -292,16 +303,68 @@ class TestAdminPurge:
         ips = {r["ip"] for r in db.get_ip_rows()}
         assert ips == {"203.0.113.9"}
 
-    def test_purge_invalid_older_than_hours(self, admin_client, seed_two_ips):
+    @pytest.mark.parametrize(
+        "value, detail",
+        [
+            ("not-a-number", "older_than_hours must be an integer"),
+            (0, "older_than_hours must be >= 1"),
+        ],
+    )
+    def test_purge_rejects_invalid_older_than_hours(
+        self, admin_client, seed_two_ips, value, detail
+    ):
         c, user, pass_ = admin_client
         res = c.request(
             "DELETE",
             "/api/events",
             headers=_basic_auth(user, pass_),
-            params={"older_than_hours": "not-a-number"},
+            params={"older_than_hours": value},
+        )
+        assert res.status_code == 400
+        assert res.json()["detail"] == detail
+
+
+class TestRetentionUpdate:
+    def test_rejects_invalid_payloads_with_4xx(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+
+        wrong_type = c.request(
+            "PUT",
+            "/api/retention",
+            headers={**auth, "content-type": "text/plain"},
+            content=b"retention_days=5",
+        )
+        assert wrong_type.status_code == 415
+
+        invalid_json = c.request(
+            "PUT",
+            "/api/retention",
+            headers={**auth, "content-type": "application/json"},
+            content=b"{",
+        )
+        assert invalid_json.status_code == 400
+
+        for payload in ({"retention_days": -1}, {"retention_days": 10000}, {"retention_days": "x"}):
+            res = c.request(
+                "PUT",
+                "/api/retention",
+                headers=auth,
+                json=payload,
+            )
+            assert res.status_code == 400
+
+    def test_persists_valid_window(self, admin_client):
+        c, user, pass_ = admin_client
+        res = c.request(
+            "PUT",
+            "/api/retention",
+            headers=_basic_auth(user, pass_),
+            json={"retention_days": 0},
         )
         assert res.status_code == 200
-        assert res.json()["error"] == "older_than_hours must be an integer"
+        assert res.json()["retention_days"] == 0
+        assert db.retention_days() == 0
 
 
 class TestRetentionCount:
