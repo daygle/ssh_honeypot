@@ -2,6 +2,7 @@
 
 import base64
 import json
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -106,6 +107,67 @@ def test_upgrade_does_not_enable_automatic_retention(monkeypatch):
     monkeypatch.setattr(db, "database_size_bytes", lambda: 2 * 1024 * 1024)
     assert web._enforce_storage_limits()["removed"] == 0
     assert [row["ip"] for row in db.get_ip_rows()] == ["203.0.113.9"]
+
+
+def test_true_legacy_database_without_app_settings_is_preserved(tmp_path, monkeypatch):
+    """A database from before app_settings existed upgrades without setup or deletion."""
+    legacy_path = tmp_path / "legacy.db"
+    raw = sqlite3.connect(legacy_path)
+    try:
+        raw.executescript(
+            """
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                ip_port INTEGER,
+                event TEXT NOT NULL,
+                username TEXT,
+                detail TEXT,
+                client_version TEXT
+            );
+            CREATE INDEX idx_events_ip ON events (ip);
+            INSERT INTO events (ts, ip, event)
+            VALUES ('2020-01-01T00:00:00Z', '203.0.113.9', 'connect');
+            """
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    monkeypatch.setattr(config, "DB_PATH", legacy_path)
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    db._local.__dict__.pop("conn", None)
+    try:
+        db.init_db()
+
+        tables = {
+            row["name"]
+            for row in db._connect().execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert "app_settings" in tables
+
+        # An install predating app_settings is already set up: it must not be
+        # pushed back through first-run setup or handed a setup token file.
+        assert not db.admin_setup_required()
+        assert db.setup_token() is None
+        assert not db.setup_token_path().exists()
+
+        # Retention stays opt-in and pre-existing history survives the upgrade.
+        assert _persisted_retention() == "0"
+        assert db.retention_days() == 0
+        assert db.count_events_older_than_days(30) == 1
+
+        monkeypatch.setattr(config, "DB_MAX_MB", 1)
+        monkeypatch.setattr(db, "database_size_bytes", lambda: 2 * 1024 * 1024)
+        assert web._enforce_storage_limits()["removed"] == 0
+        assert [row["ip"] for row in db.get_ip_rows()] == ["203.0.113.9"]
+    finally:
+        conn = db._local.__dict__.pop("conn", None)
+        if conn is not None:
+            conn.close()
 
 
 def test_admin_setup_does_not_reenable_retention_on_upgrade():
