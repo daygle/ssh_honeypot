@@ -7,11 +7,12 @@ os.environ.setdefault("HONEYPOT_PORT", "0")
 
 import pytest
 
-from app import db
+from app import db, metrics
 
 
 @pytest.fixture(autouse=True)
 def fresh_db():
+    metrics.reset()
     db.init_db()
     with db._connect() as conn:
         conn.execute("DELETE FROM events")

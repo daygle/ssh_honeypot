@@ -15,7 +15,7 @@ async def _scenario():
     port = acceptor.get_port()
     try:
         # 1. Bare TCP probe that never speaks SSH (still captured).
-        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        _reader, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.write(b"GET / HTTP/1.0\r\n\r\n")
         await writer.drain()
         writer.close()
@@ -36,6 +36,7 @@ async def _scenario():
     finally:
         await honeypot.stop(acceptor)
 
+    assert db.wait_for_pending(5), "queued event writes did not drain"
     summary = db.get_summary()
     assert summary["connections_total"] >= 2
     assert summary["auth_total"] >= 1
@@ -48,6 +49,8 @@ async def _scenario():
 
     connects = [e for e in summary["recent"] if e["event"] == "connect"]
     assert connects, "TCP connections were not recorded"
+    # The SSH client's banner is stored on the original connect row.
+    assert any(e["client_version"] for e in connects), "connect banner was not filled in"
 
 
 @pytest.mark.parametrize(
@@ -62,6 +65,26 @@ async def _scenario():
 )
 def test_normalize_ip(raw, expected):
     assert honeypot._normalize_ip(raw) == expected
+
+
+def test_listening_reports_acceptor_state(monkeypatch):
+    class _Acceptor:
+        def __init__(self, serving):
+            self._serving = serving
+
+        def is_serving(self):
+            return self._serving
+
+    monkeypatch.setattr(honeypot.config, "HONEYPOT_ENABLED", False)
+    assert honeypot.listening()
+
+    monkeypatch.setattr(honeypot.config, "HONEYPOT_ENABLED", True)
+    monkeypatch.setattr(honeypot, "_acceptor", None)
+    assert not honeypot.listening()
+    monkeypatch.setattr(honeypot, "_acceptor", _Acceptor(True))
+    assert honeypot.listening()
+    monkeypatch.setattr(honeypot, "_acceptor", _Acceptor(False))
+    assert not honeypot.listening()
 
 
 def test_host_key_created_private(tmp_path, monkeypatch):

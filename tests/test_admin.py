@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db, config
+from app import config, db
 from app.web import app
 
 
@@ -65,7 +65,8 @@ class TestFirstRunAdminSetup:
         with TestClient(app) as c:
             setup = c.get("/", follow_redirects=False)
             assert setup.status_code == 303
-            assert setup.headers["location"] == "/setup?key=test-setup-key"
+            # The token is delivered out of band, never in the redirect.
+            assert setup.headers["location"] == "/setup"
             assert c.get("/setup").status_code == 404
             page = c.get("/setup?key=test-setup-key")
             assert page.status_code == 200
@@ -369,7 +370,6 @@ class TestRetentionUpdate:
 
 class TestRetentionCount:
     def test_count_events_older_than(self, admin_client, seed_two_ips):
-        c, user, pass_ = admin_client
         older = db.count_events_older_than(1)
         # The seed has one row dated 2020-01-01, which is older than 1h.
         assert older >= 1

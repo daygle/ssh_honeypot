@@ -1,0 +1,44 @@
+# Overlay: put the dashboard behind Caddy with automatic TLS.
+#
+#   DOMAIN=honeypot.example.com \
+#     docker compose -f docker-compose.yml -f deploy/compose.tls.yml up -d
+#
+# Only expose 80/443 to the internet. The base compose file still publishes
+# 8080; firewall it or remove that mapping so Caddy is the only entry point.
+services:
+  daygle-ssh-honeypot:
+    environment:
+      # Caddy runs on a Docker bridge network and sets X-Forwarded-For. Trust
+      # the private Docker ranges so auth throttling sees real client IPs.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-172.16.0.0/12}
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: daygle-caddy
+    restart: unless-stopped
+    depends_on:
+      - daygle-ssh-honeypot
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy-data:
+  caddy-config:

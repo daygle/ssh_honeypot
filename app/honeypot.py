@@ -12,13 +12,21 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-from typing import Any, Optional
+import threading
+from typing import Any
 
 import asyncssh
 
-from . import config, db
+from . import config, db, metrics
 
 log = logging.getLogger("daygle.honeypot")
+
+# Connection accounting. Callbacks run on the event loop, so a lock is only
+# needed to keep the read-only /metrics endpoint consistent.
+_conn_lock = threading.Lock()
+_active_connections = 0
+_active_per_ip: dict[str, int] = {}
+_acceptor: Any = None
 
 
 def _normalize_ip(raw: str) -> str:
@@ -36,18 +44,65 @@ def _normalize_ip(raw: str) -> str:
     return str(mapped or addr)
 
 
-def _peer(conn: Any) -> tuple[str, Optional[int]]:
+def _peer(conn: Any) -> tuple[str, int | None]:
     peer = conn.get_extra_info("peername")
     if isinstance(peer, tuple) and len(peer) >= 2:
         return _normalize_ip(str(peer[0])), int(peer[1])
     return (str(peer) if peer else "unknown"), None
 
 
-def _client_version(conn: Any) -> Optional[str]:
+def _client_version(conn: Any) -> str | None:
     raw = conn.get_extra_info("client_version")
     if isinstance(raw, bytes):
         return raw.decode("utf-8", "replace")
     return str(raw) if raw else None
+
+
+def _reserve(ip: str) -> bool:
+    """Reserve a connection slot, or return False when a cap is exceeded."""
+    global _active_connections
+    with _conn_lock:
+        if _active_connections >= config.HONEYPOT_MAX_CONNECTIONS:
+            return False
+        if _active_per_ip.get(ip, 0) >= config.HONEYPOT_MAX_PER_IP:
+            return False
+        _active_connections += 1
+        _active_per_ip[ip] = _active_per_ip.get(ip, 0) + 1
+        return True
+
+
+def _release(ip: str) -> None:
+    global _active_connections
+    with _conn_lock:
+        _active_connections = max(0, _active_connections - 1)
+        remaining = _active_per_ip.get(ip, 0) - 1
+        if remaining > 0:
+            _active_per_ip[ip] = remaining
+        else:
+            _active_per_ip.pop(ip, None)
+
+
+def active_connections() -> int:
+    with _conn_lock:
+        return _active_connections
+
+
+def listening() -> bool:
+    """True when the listener is disabled or its acceptor is still serving.
+
+    ``SSHAcceptor`` proxies to ``asyncio.Server``. ``is_closed()`` only exists
+    on newer Python versions, so prefer ``is_serving()`` and fall back to the
+    acceptor's existence when it is unavailable.
+    """
+    if not config.HONEYPOT_ENABLED:
+        return True
+    acceptor = _acceptor
+    if acceptor is None:
+        return False
+    is_serving = getattr(acceptor, "is_serving", None)
+    if is_serving is None:
+        return True
+    return bool(is_serving())
 
 
 class DaygleSSHServer(asyncssh.SSHServer):
@@ -56,24 +111,52 @@ class DaygleSSHServer(asyncssh.SSHServer):
     def __init__(self) -> None:
         self._conn: Any = None
         self._ip = "unknown"
-        self._port: Optional[int] = None
-        self._event_id: Optional[int] = None
+        self._port: int | None = None
+        self._event_id: int | None = None
+        self._connect_future: Any = None
+        self._counted = False
 
     def connection_made(self, conn: Any) -> None:
         self._conn = conn
         self._ip, self._port = _peer(conn)
-        try:
-            self._event_id = db.record_event("connect", self._ip, self._port)
-        except Exception:
-            log.exception("failed to record connect event")
-
-    def connection_lost(self, exc: Optional[Exception]) -> None:
-        if self._event_id is None:
+        self._counted = _reserve(self._ip)
+        if not self._counted:
+            metrics.inc("connections_rejected_total")
+            log.warning("connection limit reached for %s; closing", self._ip)
+            conn.close()
             return
         try:
-            db.set_client_version(self._event_id, _client_version(self._conn))
+            self._connect_future = db.submit_event("connect", self._ip, self._port)
+            if self._connect_future is not None:
+                # The banner arrives after this callback; remember the row id so
+                # connection_lost can fill it in.
+                self._connect_future.add_done_callback(self._remember_event_id)
         except Exception:
-            log.exception("failed to update client banner")
+            self._connect_future = None
+            log.exception("failed to queue connect event")
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        if self._counted:
+            _release(self._ip)
+            self._counted = False
+        version = _client_version(self._conn)
+        if not version:
+            return
+        try:
+            if self._event_id is not None:
+                db.submit_set_client_version(self._event_id, version)
+            elif self._connect_future is not None:
+                # The connect insert may still be queued; wait for its id before
+                # scheduling the banner update.
+                def _later(future: Any, version: str = version) -> None:
+                    try:
+                        db.submit_set_client_version(future.result(), version)
+                    except Exception:
+                        log.exception("failed to queue client banner update")
+
+                self._connect_future.add_done_callback(_later)
+        except Exception:
+            log.exception("failed to queue client banner update")
 
     def begin_auth(self, username: str) -> bool:
         # Always require authentication so the session is always refused.
@@ -94,13 +177,13 @@ class DaygleSSHServer(asyncssh.SSHServer):
         try:
             fingerprint = key.get_fingerprint()
         except Exception:
-            pass
+            log.debug("could not read public key fingerprint", exc_info=True)
         self._record("pubkey", username, fingerprint)
         return False
 
     def _record(self, event: str, username: str, detail: str) -> None:
         try:
-            db.record_event(
+            db.submit_event(
                 event,
                 self._ip,
                 self._port,
@@ -109,7 +192,13 @@ class DaygleSSHServer(asyncssh.SSHServer):
                 client_version=_client_version(self._conn),
             )
         except Exception:
-            log.exception("failed to record %s event", event)
+            log.exception("failed to queue %s event", event)
+
+    def _remember_event_id(self, future: Any) -> None:
+        try:
+            self._event_id = future.result()
+        except Exception:
+            log.debug("connect event write failed", exc_info=True)
 
 
 def _load_or_create_host_key() -> Any:
@@ -129,6 +218,7 @@ def _load_or_create_host_key() -> Any:
 
 async def start() -> Any:
     """Start the decoy SSH listener; returns the acceptor."""
+    global _acceptor
     if not config.HONEYPOT_ENABLED:
         log.info("honeypot disabled via HONEYPOT_ENABLED")
         return None
@@ -139,11 +229,14 @@ async def start() -> Any:
         server_host_keys=[_load_or_create_host_key()],
         server_version=config.HONEYPOT_BANNER,
     )
+    _acceptor = acceptor
     log.info("honeypot listening on %s:%d", config.HONEYPOT_HOST, config.HONEYPOT_PORT)
     return acceptor
 
 
 async def stop(acceptor: Any) -> None:
+    global _acceptor
+    _acceptor = None
     if acceptor is None:
         return
     acceptor.close()
