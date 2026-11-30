@@ -35,7 +35,15 @@ jobs:
       - name: Install Dependencies
         run: python -m pip install -r requirements-dev.txt
 
+      - name: Install Browser Test Dependencies
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install -r requirements-browser.txt
+          python -m playwright install --with-deps chromium
+
       - name: Run Tests
+        env:
+          RUN_BROWSER_SMOKE: ${{ matrix.python-version == '3.12' && '1' || '0' }}
         run: python -m pytest -q
 
   docker:

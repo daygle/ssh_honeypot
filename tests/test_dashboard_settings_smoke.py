@@ -1,0 +1,131 @@
+"""Browser smoke test for dashboard settings initialization.
+
+Runs only when ``RUN_BROWSER_SMOKE=1`` so the normal suite stays lightweight.
+To run it locally::
+
+    pip install -r requirements-browser.txt
+    python -m playwright install chromium
+    RUN_BROWSER_SMOKE=1 python -m pytest tests/test_dashboard_settings_smoke.py
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+USER = "smoke"
+PASSWORD = "smoke-pass-12345"
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("RUN_BROWSER_SMOKE") != "1",
+    reason="set RUN_BROWSER_SMOKE=1 to run the browser smoke test",
+)
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="module")
+def dashboard(tmp_path_factory):
+    port = _free_port()
+    work = tmp_path_factory.mktemp("dashboard-browser")
+    log_path = work / "app.log"
+    env = os.environ.copy()
+    env.update(
+        {
+            "HONEYPOT_ENABLED": "0",
+            "WEB_HOST": "127.0.0.1",
+            "WEB_PORT": str(port),
+            "DB_PATH": str(work / "honeypot.db"),
+            "WEB_ADMIN_USER": USER,
+            "WEB_ADMIN_PASS": PASSWORD,
+        }
+    )
+
+    with log_path.open("w") as log:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "app"],
+            cwd=ROOT,
+            env=env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        base = f"http://127.0.0.1:{port}"
+        ready = False
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and proc.poll() is None:
+            try:
+                with urllib.request.urlopen(base + "/healthz", timeout=0.5) as res:
+                    if res.status == 200:
+                        ready = True
+                        break
+            except OSError:
+                pass
+            time.sleep(0.2)
+
+        if not ready:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            log.flush()
+            raise AssertionError(f"dashboard did not start:\n{log_path.read_text()}")
+
+        try:
+            yield base
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+
+def test_settings_initialize_without_js_errors(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    errors: list[str] = []
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(
+            http_credentials={"username": USER, "password": PASSWORD},
+            timezone_id="UTC",
+        )
+        try:
+            page = context.new_page()
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.goto(dashboard, wait_until="load")
+            try:
+                page.wait_for_function(
+                    "document.querySelectorAll('#timezone-select option').length > 1",
+                    timeout=5000,
+                )
+            except Exception as exc:
+                raise AssertionError(f"settings did not initialize; JS errors: {errors}") from exc
+
+            page.click("#settings-toggle")
+            assert page.locator("#settings-panel").is_visible()
+            assert page.locator("#timezone-select option").count() > 1
+
+            clock = page.locator("#utc-clock").inner_text().strip()
+            assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", clock), (
+                f"clock not formatted: {clock!r}; JS errors: {errors}"
+            )
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
