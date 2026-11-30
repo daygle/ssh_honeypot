@@ -708,6 +708,8 @@
   const DEFAULT_DATE_FORMAT = {{ date_format | tojson }};
   const DEFAULT_RELATIVE_FORMAT = {{ relative_format | tojson }};
   const CAN_DELETE = {{ retention.admin_enabled | tojson }};
+  const DEFAULT_RETENTION_DAYS = {{ retention.days | tojson }};
+  let activeRetentionDays = DEFAULT_RETENTION_DAYS;
   const RECENT_COLSPAN = CAN_DELETE ? 8 : 7;
   let activeDateFormat = DEFAULT_DATE_FORMAT;
   let activeTimezone = 'UTC';
@@ -860,10 +862,6 @@
   initializePreferences();
 
   // ---- Retention (server-side, persisted in app_settings) ----
-  const DEFAULT_RETENTION_DAYS = {{ retention.days | tojson }};
-  const RETENTION_ADMIN = {{ retention.admin_enabled | tojson }};
-  let activeRetentionDays = DEFAULT_RETENTION_DAYS;
-
   function retentionStatusMsg(text, kind) {
     const el = $('#retention-status-msg');
     if (!el) return;
@@ -962,7 +960,7 @@
   }
 
   function wireRetention() {
-    if (!RETENTION_ADMIN) {
+    if (!CAN_DELETE) {
       disableRetentionActions(true);
       if ($('#retention-save')) $('#retention-save').textContent = 'Admin required';
       if ($('#retention-purge')) $('#retention-purge').textContent = 'Admin required';
