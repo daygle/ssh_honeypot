@@ -26,30 +26,90 @@ from . import config, metrics
 
 log = logging.getLogger("daygle.db")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT NOT NULL,
-    ip TEXT NOT NULL,
-    ip_port INTEGER,
-    event TEXT NOT NULL,
-    username TEXT,
-    detail TEXT,
-    client_version TEXT
-);
-CREATE TABLE IF NOT EXISTS app_settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
--- Superseded by the covering indexes below.
-DROP INDEX IF EXISTS idx_events_ip;
--- Covers age-based retention and "older than" counts.
-CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts);
--- Covers the per-IP aggregates without touching the table.
-CREATE INDEX IF NOT EXISTS idx_events_ip_event_ts ON events (ip, event, ts);
--- Covers the hourly connection histogram.
-CREATE INDEX IF NOT EXISTS idx_events_event_ts ON events (event, ts);
-"""
+# Schema versioning ----------------------------------------------------------
+# PRAGMA user_version records which migrations a database has applied. Version
+# 0 means the file predates versioning (or is brand new); both are upgraded by
+# running every migration in order. To change the schema, append a migration and
+# bump SCHEMA_VERSION - never edit a released migration, because databases that
+# already applied it will not run it again.
+SCHEMA_VERSION = 1
+
+
+def _schema_v1(conn: sqlite3.Connection) -> None:
+    """Baseline schema: event log, settings table and query indexes."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            ip TEXT NOT NULL,
+            ip_port INTEGER,
+            event TEXT NOT NULL,
+            username TEXT,
+            detail TEXT,
+            client_version TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    # Superseded by the covering indexes below.
+    conn.execute("DROP INDEX IF EXISTS idx_events_ip")
+    # Covers age-based retention and "older than" counts.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts)")
+    # Covers the per-IP aggregates without touching the table.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ip_event_ts ON events (ip, event, ts)")
+    # Covers the hourly connection histogram.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_event_ts ON events (event, ts)")
+
+
+# (version, description, apply) in ascending order. Versions are never reused,
+# reordered or skipped: the runner stops at SCHEMA_VERSION.
+MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
+    (1, "baseline events and settings schema", _schema_v1),
+)
+
+
+def schema_version(conn: sqlite3.Connection | None = None) -> int:
+    """Schema version recorded in the database (0 for unversioned files)."""
+    return int((conn or _connect()).execute("PRAGMA user_version").fetchone()[0])
+
+
+def migrate(conn: sqlite3.Connection | None = None) -> int:
+    """Apply pending migrations and return how many ran.
+
+    Each migration commits together with its version bump, so an interrupted or
+    failing upgrade leaves the database at its previous version rather than a
+    half-applied schema. A database written by a newer build is refused instead
+    of being opened under assumptions its schema may no longer satisfy.
+    """
+    target = conn or _connect()
+    current = schema_version(target)
+    if current > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database schema version {current} is newer than this build supports "
+            f"({SCHEMA_VERSION}); upgrade the app or restore a matching backup"
+        )
+    applied = 0
+    for version, description, apply in MIGRATIONS:
+        if version <= current:
+            continue
+        log.info("applying schema migration %s: %s", version, description)
+        if target.in_transaction:
+            # Migrations need their own transaction so a failure can roll back
+            # without discarding unrelated pending work.
+            target.commit()
+        try:
+            target.execute("BEGIN IMMEDIATE")
+            apply(target)
+            target.execute(f"PRAGMA user_version = {int(version)}")
+            target.commit()
+        except Exception:
+            target.rollback()
+            raise
+        applied += 1
+    return applied
 
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -276,6 +336,7 @@ def init_db() -> None:
     # tables yet). Used to keep automatic retention opt-in for upgrades.
     existing_install = "events" in tables
     legacy_install = existing_install and "app_settings" not in tables
+    migrate(conn)
     token: str | None = None
     with conn:
         conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -319,7 +380,6 @@ def init_db() -> None:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 ("0" if existing_install else str(DEFAULT_RETENTION_DAYS),),
             )
-    conn.executescript(SCHEMA)
     _write_setup_token_file(token)
 
 
