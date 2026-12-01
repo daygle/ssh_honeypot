@@ -816,18 +816,88 @@ def backup_to(destination: Path | str) -> Path:
     return dest
 
 
+def _validate_backup(path: Path) -> None:
+    """Refuse a file that is not an intact honeypot database.
+
+    Restoring copies over the only history the deployment has, so the source is
+    checked read-only before anything is replaced: it must open as SQLite, pass
+    ``integrity_check`` and contain the events table.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise ValueError(f"{path} is not a readable SQLite database") from exc
+    try:
+        result = conn.execute("PRAGMA integrity_check").fetchone()
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"{path} is not a valid SQLite database") from exc
+    finally:
+        conn.close()
+    if not result or result[0] != "ok":
+        raise ValueError(f"{path} failed SQLite integrity_check")
+    if "events" not in tables:
+        raise ValueError(f"{path} does not contain honeypot tables")
+
+
 def restore_from(source: Path | str) -> None:
-    """Replace the live database from a backup. Stop the app first."""
+    """Replace the live database from a validated backup. Stop the app first."""
     src = Path(source)
     if not src.exists():
         raise FileNotFoundError(src)
     if src.resolve() == config.DB_PATH.resolve():
         raise ValueError("source and destination are the same file")
-    _local.__dict__.pop("conn", None)
+    _validate_backup(src)
+    current = _local.__dict__.pop("conn", None)
+    if current is not None:
+        current.close()
     for suffix in ("-wal", "-shm"):
         Path(str(config.DB_PATH) + suffix).unlink(missing_ok=True)
-    shutil.copy2(src, config.DB_PATH)
-    os.chmod(config.DB_PATH, 0o600)
+    # Copy beside the live file first so an interrupted copy never leaves a
+    # truncated database in place.
+    tmp = Path(str(config.DB_PATH) + ".restore.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config.DB_PATH)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def prune_backups(directory: Path | str, keep: int, prefix: str = "honeypot-") -> list[Path]:
+    """Delete all but the newest ``keep`` backups in ``directory``.
+
+    Only files named with ``prefix`` are considered, so unrelated databases in
+    the same directory are left alone. ``keep <= 0`` disables pruning. Returns
+    the removed paths.
+    """
+    if keep <= 0:
+        return []
+    folder = Path(directory)
+    if not folder.is_dir():
+        return []
+    candidates: list[tuple[float, str, Path]] = []
+    for path in folder.glob(f"{prefix}*.db"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            candidates.append((path.stat().st_mtime, path.name, path))
+        except OSError:
+            continue
+    candidates.sort(reverse=True)
+    removed: list[Path] = []
+    for _, _, path in candidates[keep:]:
+        try:
+            path.unlink()
+            removed.append(path)
+        except OSError:
+            log.warning("could not remove old backup %s", path, exc_info=True)
+    return removed
 
 
 def vacuum() -> None:

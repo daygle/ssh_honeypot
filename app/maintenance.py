@@ -3,6 +3,7 @@
 Run these while the dashboard is stopped (or during a quiet window)::
 
     python -m app.maintenance backup
+    python -m app.maintenance backup --keep 7
     python -m app.maintenance backup --output /data/backups/honeypot.db
     python -m app.maintenance stats
     python -m app.maintenance vacuum
@@ -10,8 +11,11 @@ Run these while the dashboard is stopped (or during a quiet window)::
     python -m app.maintenance restore --input /data/backups/honeypot.db --yes
 
 Backups use SQLite's online backup API, so they are consistent even while the
-app is running. ``restore`` replaces the live database and must be explicitly
-confirmed; stop the app first so no connection is holding the old file.
+app is running. ``--keep N`` rotates the auto-named backups in the destination
+directory, keeping the newest N; without it every backup is kept. ``restore``
+validates the source (SQLite integrity and honeypot tables) before replacing the
+live database and must be explicitly confirmed; stop the app first so no
+connection is holding the old file.
 """
 
 from __future__ import annotations
@@ -26,7 +30,9 @@ from . import config, db
 
 
 def _default_backup_path() -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    # Microseconds keep two backups in the same second from overwriting each
+    # other, which hourly cron jobs would otherwise do at the boundary.
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     return config.DATA_DIR / "backups" / f"honeypot-{stamp}.db"
 
 
@@ -34,7 +40,16 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     dest = Path(args.output) if args.output else _default_backup_path()
     db.init_db()
     db.backup_to(dest)
-    print(json.dumps({"backup": str(dest), "bytes": dest.stat().st_size}))
+    removed = db.prune_backups(dest.parent, args.keep)
+    print(
+        json.dumps(
+            {
+                "backup": str(dest),
+                "bytes": dest.stat().st_size,
+                "pruned": [str(path) for path in removed],
+            }
+        )
+    )
     return 0
 
 
@@ -42,10 +57,14 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     if not args.yes:
         print("restore replaces the live database; re-run with --yes", file=sys.stderr)
         return 2
+    try:
+        db.restore_from(Path(args.input))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"cannot restore: {exc}", file=sys.stderr)
+        return 2
+    # Bring an older backup up to the current schema before serving it.
     db.init_db()
-    db.restore_from(Path(args.input))
-    db.init_db()
-    print(json.dumps({"restored": args.input}))
+    print(json.dumps({"restored": args.input, "schema_version": db.schema_version()}))
     return 0
 
 
@@ -103,6 +122,12 @@ def main(argv: list[str] | None = None) -> int:
 
     backup = sub.add_parser("backup", help="write a consistent online backup")
     backup.add_argument("--output", help="destination file (default: DATA_DIR/backups/...)")
+    backup.add_argument(
+        "--keep",
+        type=int,
+        default=config.BACKUP_KEEP,
+        help="keep only the newest N auto-named backups in the destination directory (0 keeps all)",
+    )
     backup.set_defaults(handler=_cmd_backup)
 
     restore = sub.add_parser("restore", help="replace the live database from a backup")

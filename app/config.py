@@ -94,6 +94,11 @@ API_IP_LIMIT = max(1, _int("API_IP_LIMIT", 5000))
 # on shared or regulated hosts; usernames and connection metadata are kept.
 STORE_CREDENTIALS = _flag("STORE_CREDENTIALS", True)
 
+# Backups -------------------------------------------------------------------
+# How many auto-named backups `maintenance.py backup` keeps in the destination
+# directory. 0 keeps everything, so rotation is opt-in like retention.
+BACKUP_KEEP = max(0, _int("BACKUP_KEEP", 0))
+
 # Reverse proxy / TLS -------------------------------------------------------
 # Comma-separated peer IPs or CIDRs whose X-Forwarded-For header is trusted for
 # client-IP attribution (auth throttling and request logs). Leave empty when
