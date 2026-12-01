@@ -628,6 +628,41 @@ def blocklist_text() -> str:
     return "".join(f"{r['ip']}\n" for r in rows)
 
 
+def blocklist_rows(
+    min_events: int = 1,
+    window_hours: int = 0,
+    limit: int = 10_000,
+) -> list[dict[str, Any]]:
+    """Per-IP evidence for firewall enforcement, most active first.
+
+    Only addresses with at least ``min_events`` events inside ``window_hours``
+    are returned; ``window_hours <= 0`` considers all recorded history. The
+    caller is responsible for validating the addresses before using them in
+    firewall rules - see ``app/blocklist.py``.
+    """
+    cutoff = (
+        _fmt(datetime.now(UTC) - timedelta(hours=window_hours))
+        if window_hours > 0
+        else "1970-01-01T00:00:00Z"
+    )
+    rows = _connect().execute(
+        """
+        SELECT ip,
+               COUNT(*) AS events,
+               SUM(event IN ('password', 'pubkey')) AS auth_attempts,
+               MAX(ts) AS last_seen
+        FROM events
+        WHERE ts >= ?
+        GROUP BY ip
+        HAVING COUNT(*) >= ?
+        ORDER BY events DESC, last_seen DESC
+        LIMIT ?
+        """,
+        (cutoff, max(1, min_events), max(1, limit)),
+    )
+    return [dict(row) for row in rows]
+
+
 def _csv_safe(value: Any) -> Any:
     """Neutralise spreadsheet formula injection in attacker-supplied text."""
     if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):

@@ -99,6 +99,16 @@ STORE_CREDENTIALS = _flag("STORE_CREDENTIALS", True)
 # directory. 0 keeps everything, so rotation is opt-in like retention.
 BACKUP_KEEP = max(0, _int("BACKUP_KEEP", 0))
 
+# Blocklist enforcement ------------------------------------------------------
+# Thresholds for the firewall feed (`python -m app.maintenance blocklist` and
+# `/ssh-blocklist.txt?min_events=...`). An address needs at least this many
+# recorded events inside the window before it is treated as worth blocking, so
+# a single probe from a legitimate host is not blocked.
+BLOCKLIST_MIN_EVENTS = max(1, _int("BLOCKLIST_MIN_EVENTS", 5))
+# 0 means "all recorded history".
+BLOCKLIST_WINDOW_HOURS = max(0, _int("BLOCKLIST_WINDOW_HOURS", 24))
+BLOCKLIST_MAX_IPS = max(1, _int("BLOCKLIST_MAX_IPS", 10_000))
+
 # Reverse proxy / TLS -------------------------------------------------------
 # Comma-separated peer IPs or CIDRs whose X-Forwarded-For header is trusted for
 # client-IP attribution (auth throttling and request logs). Leave empty when

@@ -9,6 +9,7 @@ Run these while the dashboard is stopped (or during a quiet window)::
     python -m app.maintenance vacuum
     python -m app.maintenance purge --days 30 --yes
     python -m app.maintenance restore --input /data/backups/honeypot.db --yes
+    python -m app.maintenance blocklist --min-events 5 --window-hours 24
 
 Backups use SQLite's online backup API, so they are consistent even while the
 app is running. ``--keep N`` rotates the auto-named backups in the destination
@@ -22,10 +23,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import blocklist as blocklist_feed
 from . import config, db
 
 
@@ -65,6 +68,43 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     # Bring an older backup up to the current schema before serving it.
     db.init_db()
     print(json.dumps({"restored": args.input, "schema_version": db.schema_version()}))
+    return 0
+
+
+def _cmd_blocklist(args: argparse.Namespace) -> int:
+    """Emit firewall-ready addresses that crossed the configured threshold."""
+    min_events = max(1, args.min_events)
+    window_hours = max(0, args.window_hours)
+    rows = db.blocklist_rows(
+        min_events=min_events,
+        window_hours=window_hours,
+        limit=max(1, args.limit),
+    )
+    selected = blocklist_feed.select(rows, include_reserved=args.include_reserved)
+
+    if args.format == "json":
+        text = blocklist_feed.render_json(
+            {
+                "generated_at": db.now_iso(),
+                "min_events": min_events,
+                "window_hours": window_hours,
+                "count": len(selected),
+                "skipped": len(rows) - len(selected),
+                "ips": selected,
+            }
+        )
+    else:
+        text = blocklist_feed.render_plain(selected)
+
+    if args.output:
+        path = Path(args.output)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    else:
+        sys.stdout.write(text)
     return 0
 
 
@@ -137,6 +177,30 @@ def main(argv: list[str] | None = None) -> int:
 
     vacuum = sub.add_parser("vacuum", help="rebuild the database file and reclaim space")
     vacuum.set_defaults(handler=_cmd_vacuum)
+
+    blocklist = sub.add_parser(
+        "blocklist", help="print firewall-ready addresses seen above a threshold"
+    )
+    blocklist.add_argument("--format", choices=("plain", "json"), default="plain")
+    blocklist.add_argument(
+        "--min-events", type=int, default=config.BLOCKLIST_MIN_EVENTS, help="events required"
+    )
+    blocklist.add_argument(
+        "--window-hours",
+        type=int,
+        default=config.BLOCKLIST_WINDOW_HOURS,
+        help="only count events this recent (0 = all history)",
+    )
+    blocklist.add_argument("--limit", type=int, default=config.BLOCKLIST_MAX_IPS)
+    blocklist.add_argument(
+        "--include-reserved",
+        action="store_true",
+        help="include private/loopback/documentation IPv4 ranges (normally excluded)",
+    )
+    blocklist.add_argument(
+        "--output", help="write to this file with an atomic replace instead of stdout"
+    )
+    blocklist.set_defaults(handler=_cmd_blocklist)
 
     purge = sub.add_parser("purge", help="delete events older than N days")
     purge.add_argument("--days", type=int, required=True)
