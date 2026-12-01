@@ -12,6 +12,7 @@ the firewall parser.
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -173,3 +174,10 @@ def test_stops_before_touching_nft_when_the_feed_fails(tmp_path):
     # list would drop every existing block.
     assert run.code != 0
     assert run.nft_calls == []
+
+
+def test_sync_script_keeps_its_executable_bit():
+    # systemd runs the file directly through ExecStart, so the executable bit
+    # git stores (100755) is what makes the timer work on a fresh checkout.
+    mode = stat.S_IMODE(SYNC_SCRIPT.stat().st_mode)
+    assert mode & 0o111, f"ExecStart needs an executable script, found mode {mode:o}"
