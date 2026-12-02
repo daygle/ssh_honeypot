@@ -9,6 +9,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import platform
 import secrets
 import threading
 import time
@@ -33,6 +34,9 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from . import config, db, honeypot, metrics
 
 log = logging.getLogger("daygle.web")
+
+# Process start, so the settings drawer can show how long this server has run.
+_STARTED_MONOTONIC = time.monotonic()
 
 templates = Environment(
     loader=FileSystemLoader(Path(__file__).resolve().parent / "templates"),
@@ -69,6 +73,38 @@ def admin_enabled() -> bool:
         (config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS)
         or db.admin_credentials()
     )
+
+
+def _actor(request: Request) -> str:
+    """Who made an admin request: the session user, the env user, or 'admin'."""
+    return session_admin(request) or config.WEB_ADMIN_USER or "admin"
+
+
+def _uptime_label(started: float) -> str:
+    seconds = max(0, int(time.monotonic() - started))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _server_summary() -> dict[str, Any]:
+    """Read-only facts about the running deployment for the settings drawer."""
+    return {
+        "honeypot_port": config.HONEYPOT_PORT,
+        "honeypot_enabled": config.HONEYPOT_ENABLED,
+        "db_path": str(config.DB_PATH),
+        "python": platform.python_version(),
+        "uptime": _uptime_label(_STARTED_MONOTONIC),
+        "setup_trust_local": config.SETUP_TRUST_LOCAL_NETWORK,
+        "setup_token_on_disk": (config.DATA_DIR / "setup_token").exists(),
+        "trusted_proxies": len(config.TRUSTED_PROXIES),
+        "auto_purge": config.RETENTION_AUTO_PURGE,
+        "purge_minutes": config.RETENTION_CHECK_MINUTES,
+    }
 
 
 def setup_required() -> bool:
@@ -815,6 +851,9 @@ def dashboard(request: Request) -> Any:
         retention=retention,
         admin_name=session_admin(request),
         session_ttl_hours=config.SESSION_TTL_HOURS,
+        server=_server_summary(),
+        recent_actions=db.recent_admin_actions(5) if admin else [],
+        password_changeable=db.admin_credentials() is not None,
     )
     return HTMLResponse(html, headers={"Content-Security-Policy": CSP_TEMPLATE.format(nonce=nonce)})
 
@@ -879,6 +918,12 @@ def admin_purge(request: Request) -> Any:
 
     removed_older = db.delete_events_older_than(older_hours) if older_hours else 0
     removed_ips = db.delete_events_for_ips(ips) if ips else 0
+    if removed_older or removed_ips:
+        db.record_admin_action(
+            _actor(request),
+            "purged_events",
+            f"older_than_hours={older_hours or 0} ips={len(ips)} removed={removed_older + removed_ips}",
+        )
 
     return {
         "removed_older_than_hours": removed_older,
@@ -953,11 +998,72 @@ async def admin_update_retention(request: Request) -> Any:
         return json_error(400, "retention_days must be <= 9999")
 
     db.set_retention_days(days)
+    db.record_admin_action(_actor(request), "retention_changed", f"{days} days")
     return {
         "retention_days": days,
         "enabled": days > 0,
         "older_than": db.count_events_older_than_days(days),
     }
+
+
+@app.post("/api/admin/password")
+async def admin_change_password(request: Request) -> Any:
+    """Change the stored admin password after re-checking the current one.
+
+    Every dashboard session is revoked afterwards, so a leaked cookie stops
+    working as soon as the password rotates.
+    """
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    store = db.admin_credentials()
+    if store is None:
+        return json_error(409, "this install signs in with WEB_ADMIN_USER/WEB_ADMIN_PASS")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        return json_error(415, "content-type must be application/json")
+    body = await request.body()
+    if len(body) > 4096:
+        return json_error(413, "request body is too large")
+    try:
+        data = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError:
+        return json_error(400, "invalid json")
+
+    current = data.get("current_password") if isinstance(data, dict) else None
+    new_password = data.get("new_password") if isinstance(data, dict) else None
+    if not isinstance(current, str) or not isinstance(new_password, str):
+        return json_error(400, "current_password and new_password are required")
+    if not _verify_admin_credentials(store["username"], current):
+        return json_error(403, "current password is not correct")
+    if len(new_password) < 12:
+        return json_error(400, "new_password must be at least 12 characters")
+    if len(new_password) > 1024:
+        return json_error(400, "new_password must be 1024 characters or fewer")
+
+    salt = secrets.token_bytes(16)
+    if not db.update_admin_password(salt.hex(), _password_hash(new_password, salt)):
+        return json_error(409, "no stored admin account to update")
+    revoked = db.delete_all_admin_sessions()
+    db.record_admin_action(_actor(request), "password_changed", f"{revoked} sessions revoked")
+    log.info("admin password changed; %d sessions revoked", revoked)
+    response = JSONResponse({"changed": True, "sessions_revoked": revoked})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/admin/sign-out-all")
+def admin_sign_out_all(request: Request) -> Any:
+    """Revoke every dashboard session, including the one making the request."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    revoked = db.delete_all_admin_sessions()
+    db.record_admin_action(_actor(request), "signed_out_all", f"{revoked} sessions revoked")
+    response = JSONResponse({"revoked": revoked})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.delete("/api/events/all")
@@ -966,7 +1072,9 @@ def admin_delete_all_events(request: Request) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
-    return {"ok": True, "deleted": db.delete_all_events()}
+    deleted = db.delete_all_events()
+    db.record_admin_action(_actor(request), "deleted_all_events", f"{deleted} events")
+    return {"ok": True, "deleted": deleted}
 
 
 @app.delete("/api/events/{event_id:int}")

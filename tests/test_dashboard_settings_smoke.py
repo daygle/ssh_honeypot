@@ -10,12 +10,15 @@ To run it locally::
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import re
 import socket
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -49,10 +52,13 @@ def dashboard(tmp_path_factory):
             "WEB_HOST": "127.0.0.1",
             "WEB_PORT": str(port),
             "DB_PATH": str(work / "honeypot.db"),
-            "WEB_ADMIN_USER": USER,
-            "WEB_ADMIN_PASS": PASSWORD,
         }
     )
+    # No environment credentials: the account is created through the real
+    # first-run form below, so the drawer's password controls are the stored
+    # account variant every normal install sees.
+    env.pop("WEB_ADMIN_USER", None)
+    env.pop("WEB_ADMIN_PASS", None)
 
     with log_path.open("w") as log:
         proc = subprocess.Popen(
@@ -83,6 +89,20 @@ def dashboard(tmp_path_factory):
                 proc.wait()
             log.flush()
             raise AssertionError(f"dashboard did not start:\n{log_path.read_text()}")
+
+        # First-run setup from loopback needs no token, which is the documented
+        # path for a fresh install on the LAN.
+        setup_body = urllib.parse.urlencode(
+            {"username": USER, "password": PASSWORD, "password_confirm": PASSWORD}
+        ).encode()
+        setup_request = urllib.request.Request(  # noqa: S310 - loopback http URL
+            base + "/setup",
+            data=setup_body,
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+        with urllib.request.urlopen(setup_request, timeout=5) as res:  # noqa: S310
+            if res.status != 200:
+                raise AssertionError(f"first-run setup failed with {res.status}")
 
         try:
             yield base
@@ -117,6 +137,36 @@ def _sign_in(page, base: str, errors: list[str] | None = None) -> None:
         raise AssertionError(f"settings did not initialize{detail}") from exc
 
 
+def _change_password_via_api(base: str, current: str, new: str) -> bool:
+    """Rotate the admin password without a session, using Basic auth."""
+    token = base64.b64encode(f"{USER}:{current}".encode()).decode()
+    request = urllib.request.Request(  # noqa: S310 - loopback http URL
+        base + "/api/admin/password",
+        data=json.dumps({"current_password": current, "new_password": new}).encode(),
+        headers={"content-type": "application/json", "Authorization": "Basic " + token},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as res:  # noqa: S310
+            return res.status == 200
+    except OSError:
+        return False
+
+
+def _open_settings(page) -> None:
+    """Open the drawer unless a reload already restored it from the #settings hash."""
+    panel = page.locator("#settings-panel")
+    if panel.count() and panel.is_visible():
+        return
+    for opener in ("#settings-open", "#settings-toggle"):
+        locator = page.locator(opener)
+        if locator.count() and locator.is_visible():
+            locator.click()
+            panel.wait_for()
+            return
+    raise AssertionError("no visible settings opener")
+
+
 def test_settings_initialize_without_js_errors(dashboard):
     from playwright.sync_api import sync_playwright
 
@@ -133,6 +183,13 @@ def test_settings_initialize_without_js_errors(dashboard):
             assert page.locator("#settings-panel").is_visible()
             assert page.locator("#timezone-select option").count() > 1
             assert page.locator("form.signout button").is_visible()
+            # The page behind the modal drawer leaves the tab order and a11y tree.
+            assert page.locator("main").evaluate("el => el.inert") is True
+            assert page.evaluate("location.hash") == "#settings"
+            # The read-only Server group reports the deployed configuration.
+            panel_text = page.locator("#settings-panel").inner_text()
+            for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
+                assert label in panel_text, f"{label} missing from the Server group"
 
             clock = page.locator("#utc-clock").inner_text().strip()
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", clock), (
@@ -184,6 +241,9 @@ def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
             assert opener.get_attribute("aria-expanded") == "false"
             # Focus returns to the control that opened the drawer.
             assert page.evaluate("document.activeElement.id") == "settings-open"
+            # Closing restores the page and drops the deep link.
+            assert page.locator("main").evaluate("el => el.inert") is False
+            assert page.evaluate("location.hash") == ""
         finally:
             context.close()
             browser.close()
@@ -234,7 +294,7 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             # Waits use locators rather than wait_for_function: the dashboard's
             # nonce-only script-src makes Chromium reject Playwright's string
             # predicates as eval.
-            page.click("#settings-open")
+            _open_settings(page)
             assert page.locator("#settings-panel").is_visible()
             days_input = page.locator("#retention-days-input")
             status = page.locator("#retention-status-msg")
@@ -254,7 +314,7 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             hint.wait_for()
             assert f"older than {new_days} day" in hint.inner_text().lower()
 
-            page.click("#settings-open")
+            _open_settings(page)
             assert page.locator("#retention-days-input").input_value() == str(new_days)
             # The drawer's status line is loaded from /api/retention, so it also has
             # to show the persisted window, not the rendered default.
@@ -267,9 +327,7 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             # than leaving the rest of the run on this test's value.
             try:
                 if original is not None and not page.is_closed():
-                    panel = page.locator("#settings-panel")
-                    if panel.count() and not panel.is_visible():
-                        page.click("#settings-open")
+                    _open_settings(page)
                     days = page.locator("#retention-days-input")
                     days.fill(original)
                     page.click("#retention-save")
@@ -297,7 +355,7 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             # Restoring the window turns retention back on, which also confirms.
             page.on("dialog", lambda dialog: dialog.accept())
             _sign_in(page, dashboard)
-            page.click("#settings-open")
+            _open_settings(page)
             days = page.locator("#retention-days-input")
             days.wait_for()
             off = page.locator("#retention-off")
@@ -332,7 +390,7 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             assert link.is_hidden() is True
 
             page.reload(wait_until="load")
-            page.click("#settings-open")
+            _open_settings(page)
             days.wait_for()
             assert off.is_checked() is True
             assert days.is_disabled() is True
@@ -342,9 +400,7 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             # Restore the window even if an assertion above failed.
             try:
                 if original is not None and not page.is_closed():
-                    panel = page.locator("#settings-panel")
-                    if panel.count() and not panel.is_visible():
-                        page.click("#settings-open")
+                    _open_settings(page)
                     page.locator("#retention-off").uncheck()
                     days = page.locator("#retention-days-input")
                     days.fill(original)
@@ -368,7 +424,7 @@ def test_purge_keeps_its_button_and_reenables_the_controls(dashboard):
             page = context.new_page()
             page.on("dialog", lambda dialog: dialog.accept())
             _sign_in(page, dashboard)
-            page.click("#settings-open")
+            _open_settings(page)
             save = page.locator("#retention-save")
             purge = page.locator("#retention-purge")
             status = page.locator("#retention-status-msg")
@@ -408,7 +464,7 @@ def test_shorter_window_warns_before_saving(dashboard):
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
-            page.click("#settings-open")
+            _open_settings(page)
             days = page.locator("#retention-days-input")
             days.wait_for()
             original = days.input_value()
@@ -427,7 +483,7 @@ def test_shorter_window_warns_before_saving(dashboard):
 
             # Dismissing leaves the saved window alone.
             page.reload(wait_until="load")
-            page.click("#settings-open")
+            _open_settings(page)
             days.wait_for()
             assert days.input_value() == original
 
@@ -442,9 +498,7 @@ def test_shorter_window_warns_before_saving(dashboard):
             # Lengthening the window again does not ask for confirmation.
             try:
                 if original is not None and not page.is_closed():
-                    panel = page.locator("#settings-panel")
-                    if panel.count() and not panel.is_visible():
-                        page.click("#settings-open")
+                    _open_settings(page)
                     page.locator("#retention-off").uncheck()
                     days = page.locator("#retention-days-input")
                     days.fill(original)
@@ -454,6 +508,92 @@ def test_shorter_window_warns_before_saving(dashboard):
             finally:
                 context.close()
                 browser.close()
+
+
+def test_settings_deep_link_opens_the_drawer(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            page.goto(dashboard + "/#settings", wait_until="load")
+            page.wait_for_selector("#settings-panel")
+            assert page.locator("#settings-panel").is_visible()
+            assert page.locator("main").evaluate("el => el.inert") is True
+
+            page.keyboard.press("Escape")
+            assert page.locator("#settings-panel").is_hidden()
+            assert page.evaluate("location.hash") == ""
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_sign_out_everywhere_ends_the_session(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            page.on("dialog", lambda dialog: dialog.accept())
+            _sign_in(page, dashboard)
+            _open_settings(page)
+            sign_out_all = page.locator("#sign-out-all")
+            sign_out_all.wait_for()
+            sign_out_all.click()
+
+            page.wait_for_url(dashboard + "/login")
+            assert page.locator("h1").inner_text().strip() == "Sign in"
+            # Every session is gone, so the dashboard asks again.
+            page.goto(dashboard + "/", wait_until="load")
+            page.wait_for_url(dashboard + "/login?next=%2F")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_password_can_be_changed_from_the_drawer(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    new_password = "rotated-smoke-pass-67890"
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            _open_settings(page)
+
+            page.click("#settings-panel summary")
+            page.fill("#password-current", PASSWORD)
+            page.fill("#password-new", new_password)
+            page.fill("#password-confirm", new_password)
+            page.click("#password-save")
+            # The change revokes every session, this one included.
+            page.wait_for_url(dashboard + "/login")
+
+            page.fill("#username", USER)
+            page.fill("#password", PASSWORD)
+            page.click("button[type=submit]")
+            assert "not correct" in page.locator(".error").inner_text()
+
+            page.fill("#username", USER)
+            page.fill("#password", new_password)
+            page.click("button[type=submit]")
+            page.wait_for_url(dashboard + "/")
+        finally:
+            # Leave the shared server on the password the other tests use. Whichever
+            # password is current succeeds; the other is a rejected no-op.
+            for candidate in (new_password, PASSWORD):
+                if _change_password_via_api(dashboard, candidate, PASSWORD):
+                    break
+            context.close()
+            browser.close()
 
 
 def test_sign_in_page_reports_a_wrong_password(dashboard):

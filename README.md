@@ -98,7 +98,7 @@ docker compose build && docker compose up -d
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
 3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and a restart issues a fresh one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
-4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top bar to end the session. For the IP list use `http://your-server:8080/ssh-blocklist.txt`.
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the settings drawer to end the session. For the IP list use `http://your-server:8080/ssh-blocklist.txt`.
 
 ## Development
 
@@ -170,10 +170,10 @@ session. API clients can keep using HTTP Basic auth with the same credentials.
 Individual events, all events for an IP, and the complete event history can
 then be deleted from the dashboard. The retention window — how many days to keep
 events before they become purge candidates — is configured in the dashboard
-settings panel (the gear button in the top bar) and is persisted in the SQLite
+settings drawer (**Settings** in the nav, or the gear button on narrow screens) and is persisted in the SQLite
 database, so it survives restarts and applies to all admins. By default a fresh
 install keeps events for 30 days and enforces that window in the background
-every hour (`RETENTION_AUTO_PURGE=1`); set the window to 0 to disable age-based
+every hour (`RETENTION_AUTO_PURGE=1`); tick **Keep every event** to disable age-based
 purging and keep every event. Databases upgraded from an earlier version start
 with automatic retention off (window 0) so an upgrade never deletes existing
 history; set a window in the dashboard settings to opt in. While a window is
@@ -186,6 +186,39 @@ saved in that browser's local storage and apply to dashboard displays only;
 stored timestamps and CSV exports remain UTC.
 
 Captured usernames and banners are capped at 512 characters, and CSV exports prefix cells that would be evaluated as spreadsheet formulas with `'`.
+
+### Dashboard settings
+
+**Settings** in the top navigation opens the settings drawer; on screens under
+720px the navigation is hidden and the gear button is the entry point.
+`/#settings` opens the drawer directly, so it can be bookmarked or linked, and
+closing it drops the hash again. While it is open the page behind it is marked
+`inert`, so keyboard and screen-reader focus stay inside the drawer.
+
+![Settings drawer](docs/settings-drawer.png)
+
+- **Appearance** - date/time format, time zone and relative-time style. These are
+  stored in this browser's local storage, so every device keeps its own.
+- **Data** - the retention window. Type a number of days, or tick **Keep every
+  event** to store the 0 that turns age-based purging off. Saving a *shorter*
+  window asks for confirmation and reports how many events would become purge
+  candidates, because the background check - not the save - does the deletion.
+  **Purge now** deletes immediately and reports how many rows went.
+- **Server** - read-only facts about the deployment: honeypot port, database
+  path, Python version and uptime, whether first-run setup trusts the local
+  network, whether a setup token is on disk, how many `TRUSTED_PROXIES` are
+  configured, whether auto-purge runs, and the newest admin actions.
+- **Session** - who is signed in, **Change password**, **Sign out everywhere**
+  and **Sign out**. Changing the password asks for the current one, stores a new
+  salted PBKDF2 hash and revokes every session, so a copied cookie stops working
+  as soon as the password rotates. Installs that use `WEB_ADMIN_USER` and
+  `WEB_ADMIN_PASS` are told to change those instead, since there is no stored
+  account to rotate.
+
+Retention changes, purges, "Delete All Records", password changes and
+"Sign out everywhere" are appended to the `admin_actions` table with the acting
+username and a short detail. The newest five are listed in the Server group, so
+events that disappear during a retention window can be attributed afterwards.
 
 ### Credential storage
 

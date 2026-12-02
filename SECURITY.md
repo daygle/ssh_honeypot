@@ -48,7 +48,16 @@ intentional:
 - Session cookies hold a random token; only its SHA-256 hash is stored in SQLite.
   Sessions expire after `SESSION_TTL_HOURS` (12 by default), signing out deletes
   the row, and the cookie is HttpOnly with `SameSite=Lax` (plus `Secure` when the
-  request arrives over HTTPS).
+  request arrives over HTTPS). Changing the admin password requires the current
+  password, stores a new salted PBKDF2 hash and revokes every session, and
+  "Sign out everywhere" deletes every session row, so both end a stolen cookie.
+  An install that signs in with `WEB_ADMIN_USER`/`WEB_ADMIN_PASS` has no stored
+  account to rotate; those credentials must be changed in the environment.
+- Dashboard actions that change or delete data - retention window changes,
+  "Purge now", "Delete All Records", password changes and "Sign out everywhere" -
+  are appended to the `admin_actions` table with the acting username. The newest
+  five are shown in the settings drawer's Server group so missing events can be
+  attributed to an admin or to the background retention check.
 - `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
   counts only, never event rows. Restrict them at the proxy if needed.
 - First-run setup is open without a token only to loopback, private and

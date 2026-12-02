@@ -198,6 +198,25 @@
   .settings-link[hidden] { display: none; }
   .settings-session-user { margin: .55rem 0 .1rem; font-size: .82rem; color: var(--text); }
   .settings-session-user strong { font-family: var(--mono); }
+  .settings-subhead {
+    margin: 1rem 0 .15rem; font-size: .68rem; letter-spacing: .15em;
+    text-transform: uppercase; color: var(--dim);
+  }
+  .settings-facts {
+    display: grid; grid-template-columns: auto 1fr; gap: .35rem .8rem;
+    margin: .7rem 0 0; font-size: .78rem;
+  }
+  .settings-facts dt { color: var(--muted); }
+  .settings-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+  .settings-log { list-style: none; margin: .45rem 0 0; padding: 0; font-size: .72rem; color: var(--muted); }
+  .settings-log li { padding: .22rem 0; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+  .settings-log li:last-child { border-bottom: 0; }
+  .settings-details { margin-top: .9rem; }
+  .settings-details summary { cursor: pointer; font-size: .8rem; color: var(--sky); }
+  .settings-details summary:hover { color: var(--text); }
+  .settings-details[open] summary { margin-bottom: .55rem; }
+  .settings-help.ok { color: var(--emerald); }
+  .settings-help.err { color: var(--rose); }
   .retention-input {
     max-width: 5rem; width: 5rem;
     font-family: var(--mono); font-size: .76rem;
@@ -778,6 +797,34 @@
       </a>
       {% endif %}
     </section>
+    {% if retention.admin_enabled %}
+    <section class="settings-group" aria-labelledby="settings-server">
+      <h3 id="settings-server">Server</h3>
+      <p class="settings-help">Read-only; change these through environment variables.</p>
+      <dl class="settings-facts">
+        <dt>Honeypot</dt>
+        <dd class="mono">port {{ server.honeypot_port }}{% if not server.honeypot_enabled %} · listener off{% endif %}</dd>
+        <dt>Database</dt>
+        <dd class="mono">{{ server.db_path }}</dd>
+        <dt>Runtime</dt>
+        <dd>Python {{ server.python }} · up {{ server.uptime }}</dd>
+        <dt>Setup</dt>
+        <dd>{% if server.setup_trust_local %}Local network may create the account{% else %}Setup token required from every address{% endif %}{% if server.setup_token_on_disk %} · token on disk{% endif %}</dd>
+        <dt>Trusted proxies</dt>
+        <dd>{{ server.trusted_proxies }} configured</dd>
+        <dt>Auto-purge</dt>
+        <dd>{% if server.auto_purge %}Every {{ server.purge_minutes }} minutes{% else %}Off{% endif %}</dd>
+      </dl>
+      {% if recent_actions %}
+      <h4 class="settings-subhead">Recent admin actions</h4>
+      <ul class="settings-log">
+        {% for entry in recent_actions %}
+        <li><span class="mono">{{ entry.ts | datefmt }}</span> {{ entry.action }}{% if entry.detail %} · {{ entry.detail }}{% endif %} <span class="dimmed">{{ entry.actor }}</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
     <section class="settings-group" aria-labelledby="settings-session">
       <h3 id="settings-session">Session</h3>
       {% if admin_name %}
@@ -787,6 +834,36 @@
       <p class="settings-session-user">Signed in with the dashboard credentials.</p>
       {% endif %}
       {% if retention.admin_enabled %}
+      {% if password_changeable %}
+      <details class="settings-details">
+        <summary>Change password</summary>
+        <form id="password-form" method="post" action="/login" autocomplete="off">
+          <div class="settings-field">
+            <label for="password-current">Current password</label>
+            <input class="settings-control" id="password-current" type="password"
+                   autocomplete="current-password" required>
+          </div>
+          <div class="settings-field">
+            <label for="password-new">New password</label>
+            <input class="settings-control" id="password-new" type="password"
+                   autocomplete="new-password" minlength="12" required>
+          </div>
+          <div class="settings-field">
+            <label for="password-confirm">Confirm new password</label>
+            <input class="settings-control" id="password-confirm" type="password"
+                   autocomplete="new-password" minlength="12" required>
+          </div>
+          <p class="settings-help" id="password-status" role="status"></p>
+          <div class="settings-actions">
+            <button class="chip" id="password-save" type="submit">Update password</button>
+          </div>
+        </form>
+      </details>
+      {% else %}
+      <p class="settings-help">This install signs in with <span class="mono">WEB_ADMIN_USER</span>
+        and <span class="mono">WEB_ADMIN_PASS</span>; change those to rotate the password.</p>
+      {% endif %}
+      <button class="settings-link" id="sign-out-all" type="button">Sign out everywhere</button>
       <form class="signout" method="post" action="/logout">
         <button class="chip" type="submit">Sign out</button>
       </form>
@@ -896,13 +973,30 @@
     const closeBtn = $('#settings-close');
     let lastFocused = null;
 
+    // Landmarks behind the drawer. aria-modal claims they are unavailable, so
+    // they also leave the tab order and the accessibility tree while it is open.
+    const pageRegions = [...document.querySelectorAll('.topbar, main, footer')];
+
+    function setSettingsHash(open) {
+      try {
+        if (open) history.replaceState(null, '', '#settings');
+        else if (location.hash === '#settings') {
+          history.replaceState(null, '', location.pathname + location.search);
+        }
+      } catch (_) {
+        // History can be unavailable in a sandboxed frame; the drawer still works.
+      }
+    }
+
     function setSettingsOpen(open) {
       if (!sheet || !backdrop) return;
       if (open) lastFocused = document.activeElement;
       sheet.hidden = !open;
       backdrop.hidden = !open;
       document.body.classList.toggle('settings-open', open);
+      pageRegions.forEach((el) => { el.inert = open; });
       openers.forEach((el) => el.setAttribute('aria-expanded', String(open)));
+      setSettingsHash(open);
       if (open) (closeBtn || sheet).focus();
       else if (lastFocused && typeof lastFocused.focus === 'function') lastFocused.focus();
     }
@@ -956,6 +1050,13 @@
       location.reload();
     });
     wireRetention();
+    wireSession();
+    // Opening /#settings (a bookmark, or a link into this drawer) starts open.
+    if (location.hash === '#settings') setSettingsOpen(true);
+    window.addEventListener('hashchange', () => {
+      const shouldBeOpen = location.hash === '#settings';
+      if (shouldBeOpen !== Boolean(sheet && !sheet.hidden)) setSettingsOpen(shouldBeOpen);
+    });
     const formatSelect = $('#format-select');
     const timezoneSelect = $('#timezone-select');
     const relativeSelect = $('#relative-select');
@@ -1160,6 +1261,59 @@
         : 'Saving will apply the window again.');
     });
     loadRetention();
+  }
+
+  // ---- Session: password rotation and session revocation ----
+  function passwordStatus(text, kind) {
+    const el = $('#password-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'settings-help ' + (kind || '');
+  }
+
+  async function changePassword(event) {
+    event.preventDefault();
+    const current = $('#password-current');
+    const next = $('#password-new');
+    const confirm = $('#password-confirm');
+    const btn = $('#password-save');
+    if (!current || !next || !confirm) return;
+    if (!current.value) return passwordStatus('Enter your current password.', 'err');
+    if (next.value.length < 12) return passwordStatus('Choose a new password with at least 12 characters.', 'err');
+    if (next.value !== confirm.value) return passwordStatus('The new password confirmation does not match.', 'err');
+    if (btn) btn.disabled = true;
+    try {
+      await adminFetch('/api/admin/password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ current_password: current.value, new_password: next.value }),
+      });
+      // Changing the password revoked every session, this one included.
+      window.location.href = '/login';
+    } catch (err) {
+      passwordStatus(err.message === 'not authorized'
+        ? 'Sign in as admin to change the password.'
+        : (err.message || 'Could not update the password.'), 'err');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function signOutEverywhere() {
+    if (!window.confirm('Sign out of every session, including this one?')) return;
+    const btn = $('#sign-out-all');
+    if (btn) btn.disabled = true;
+    try {
+      await adminFetch('/api/admin/sign-out-all', { method: 'POST' });
+    } catch (err) {
+      // The cookie may already be dead; the sign-in page handles either case.
+    }
+    window.location.href = '/login';
+  }
+
+  function wireSession() {
+    if (!CAN_DELETE) return;
+    $('#password-form')?.addEventListener('submit', changePassword);
+    $('#sign-out-all')?.addEventListener('click', signOutEverywhere);
   }
 
   function renderStats(s) {

@@ -49,6 +49,15 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
     created TEXT NOT NULL,
     expires TEXT NOT NULL
 );
+-- Append-only record of admin actions (retention changes, purges, password and
+-- session changes) so unexplained data loss can be attributed afterwards.
+CREATE TABLE IF NOT EXISTS admin_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT
+);
 -- Superseded by the covering indexes below.
 DROP INDEX IF EXISTS idx_events_ip;
 -- Covers age-based retention and "older than" counts.
@@ -466,6 +475,45 @@ def purge_expired_admin_sessions() -> int:
         return conn.execute(
             "DELETE FROM admin_sessions WHERE expires <= ?", (now_iso(),)
         ).rowcount
+
+
+def delete_all_admin_sessions() -> int:
+    """Revoke every dashboard session; returns how many rows were removed."""
+    with _connect() as conn:
+        return conn.execute("DELETE FROM admin_sessions").rowcount
+
+
+def update_admin_password(salt: str, password_hash: str) -> bool:
+    """Replace the stored account's password hash; False when none is stored."""
+    if admin_credentials() is None:
+        return False
+    with _connect() as conn:
+        conn.executemany(
+            "UPDATE app_settings SET value = ? WHERE key = ?",
+            [(salt, "admin_salt"), (password_hash, "admin_password_hash")],
+        )
+    return True
+
+
+def record_admin_action(actor: str, action: str, detail: str = "") -> None:
+    """Append one admin action; failing to log must not fail the request."""
+    try:
+        with _connect() as conn:
+            conn.execute(
+                "INSERT INTO admin_actions (ts, actor, action, detail) VALUES (?, ?, ?, ?)",
+                (now_iso(), _clip(actor) or "admin", action, _clip(detail)),
+            )
+    except sqlite3.Error:
+        log.exception("could not record admin action %s", action)
+
+
+def recent_admin_actions(limit: int = 5) -> list[dict[str, str]]:
+    """Newest admin actions first, for the dashboard's Server group."""
+    rows = _connect().execute(
+        "SELECT ts, actor, action, detail FROM admin_actions ORDER BY id DESC LIMIT ?",
+        (max(1, limit),),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def _fmt(dt: datetime) -> str:

@@ -37,6 +37,37 @@ def admin_client():
 
 
 @pytest.fixture()
+def stored_admin_client(fresh_setup):
+    """A server whose admin account lives in the database, like a real install."""
+    real_user, real_pass = config.WEB_ADMIN_USER, config.WEB_ADMIN_PASS
+    config.WEB_ADMIN_USER = ""
+    config.WEB_ADMIN_PASS = ""
+    try:
+        with TestClient(app) as c:
+            created = c.post(
+                "/setup",
+                data={
+                    "setup_key": "test-setup-key",
+                    "username": "owner",
+                    "password": "stored-password-123",
+                    "password_confirm": "stored-password-123",
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+            signed_in = c.post(
+                "/login",
+                data={"username": "owner", "password": "stored-password-123"},
+                follow_redirects=False,
+            )
+            assert signed_in.status_code == 303
+            yield c
+    finally:
+        config.WEB_ADMIN_USER = real_user
+        config.WEB_ADMIN_PASS = real_pass
+
+
+@pytest.fixture()
 def seed_two_ips():
     db.record_event("connect", "203.0.113.9", 51234, client_version="SSH-2.0-libssh2_1.10")
     db.record_event(
@@ -692,6 +723,115 @@ class TestRetentionPreview:
             res = c.get("/api/retention", headers=auth, params={"days": bad})
             assert res.status_code == 400
             assert res.json()["detail"] == "days must be between 0 and 9999"
+
+
+class TestPasswordChange:
+    def test_wrong_current_password_is_rejected(self, stored_admin_client):
+        c = stored_admin_client
+        res = c.post(
+            "/api/admin/password",
+            json={"current_password": "not-the-password", "new_password": "another-long-password"},
+        )
+        assert res.status_code == 403
+        assert res.json()["detail"] == "current password is not correct"
+        # A failed attempt leaves the account and the session alone.
+        assert c.get("/api/stats").status_code == 200
+
+    def test_changes_the_password_and_revokes_sessions(self, stored_admin_client):
+        c = stored_admin_client
+        db.create_admin_session("second-session-hash", "owner", config.SESSION_TTL_HOURS)
+
+        res = c.post(
+            "/api/admin/password",
+            json={"current_password": "stored-password-123", "new_password": "brand-new-password-456"},
+        )
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["changed"] is True
+        assert payload["sessions_revoked"] >= 2
+        # The response ends this session, and the other one died with the change.
+        assert "set-cookie" in res.headers
+        assert db.admin_session_username("second-session-hash") is None
+        assert c.get("/api/stats").status_code == 401
+
+        # Only the new password signs in now.
+        assert c.post(
+            "/login", data={"username": "owner", "password": "stored-password-123"}
+        ).status_code == 401
+        assert c.post(
+            "/login",
+            data={"username": "owner", "password": "brand-new-password-456"},
+            follow_redirects=False,
+        ).status_code == 303
+        assert db.recent_admin_actions(1)[0]["action"] == "password_changed"
+
+    def test_rejects_a_short_new_password(self, stored_admin_client):
+        c = stored_admin_client
+        res = c.post(
+            "/api/admin/password",
+            json={"current_password": "stored-password-123", "new_password": "short"},
+        )
+        assert res.status_code == 400
+        assert "at least 12" in res.json()["detail"]
+
+    def test_requires_json_and_both_fields(self, stored_admin_client):
+        c = stored_admin_client
+        assert c.post("/api/admin/password", json={"current_password": "x"}).status_code == 400
+        assert c.post(
+            "/api/admin/password",
+            headers={"content-type": "text/plain"},
+            content=b"{}",
+        ).status_code == 415
+
+    def test_env_credentials_install_reports_where_to_change_it(self, admin_client):
+        c, user, pass_ = admin_client
+        res = c.post(
+            "/api/admin/password",
+            headers=_basic_auth(user, pass_),
+            json={"current_password": "x", "new_password": "y" * 12},
+        )
+        assert res.status_code == 409
+        assert "WEB_ADMIN_PASS" in res.json()["detail"]
+
+
+class TestSignOutEverywhere:
+    def test_revokes_every_session_including_this_one(self, admin_client):
+        c, user, password = admin_client
+        assert c.post(
+            "/login", data={"username": user, "password": password}, follow_redirects=False
+        ).status_code == 303
+        db.create_admin_session("another-session-hash", user, config.SESSION_TTL_HOURS)
+
+        res = c.post("/api/admin/sign-out-all")
+        assert res.status_code == 200
+        assert res.json()["revoked"] >= 2
+        assert "set-cookie" in res.headers
+        assert db.admin_session_username("another-session-hash") is None
+        assert c.get("/api/stats").status_code == 401
+        assert db.recent_admin_actions(1)[0]["action"] == "signed_out_all"
+
+
+class TestAdminAuditTrail:
+    def test_retention_purge_and_delete_all_are_recorded(self, admin_client, seed_two_ips):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        c.request("PUT", "/api/retention", headers=auth, json={"retention_days": 5})
+        c.request("DELETE", "/api/events", headers=auth, params={"older_than_hours": 24})
+        c.request("DELETE", "/api/events/all", headers=auth)
+
+        actions = [row["action"] for row in db.recent_admin_actions(5)]
+        assert actions[:3] == ["deleted_all_events", "purged_events", "retention_changed"]
+        assert db.recent_admin_actions(1)[0]["actor"] == user
+
+    def test_dashboard_shows_server_facts_and_recent_actions(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        c.request("PUT", "/api/retention", headers=auth, json={"retention_days": 5})
+        html = c.get("/", headers=auth).text
+        for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
+            assert label in html
+        assert "recent admin actions" in html.lower()
+        assert "retention_changed" in html
 
 
 class TestDashboardAfterDeletion:
