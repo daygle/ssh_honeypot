@@ -290,7 +290,22 @@ python -m app.maintenance restore --input /data/backups/honeypot.db --yes
 
 `prune` caps the `admin_actions` audit log at its newest 500 rows (`--keep`
 overrides that). The hourly retention check does the same, so only installs with
-`RETENTION_AUTO_PURGE=0` need to schedule it.
+`RETENTION_AUTO_PURGE=0` need to schedule it. Daily at 04:17 on a host install
+(adjust the checkout path), from `crontab -e`:
+
+```cron
+17 4 * * * cd /opt/ssh_honeypot && .venv/bin/python -m app.maintenance prune >> /var/log/honeypot-prune.log 2>&1
+```
+
+The same schedule in Docker Compose, where it runs inside the running container
+rather than on the host:
+
+```cron
+17 4 * * * cd /opt/ssh_honeypot && docker compose exec -T daygle-ssh-honeypot python -m app.maintenance prune >> /var/log/honeypot-prune.log 2>&1
+```
+
+Each run prints `{"keep": 500, "pruned": N}`, so the log shows whether anything
+was dropped.
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
 Backups use SQLite's online backup API and are safe while the app runs; stop the
