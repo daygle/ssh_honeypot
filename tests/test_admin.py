@@ -392,20 +392,36 @@ class TestLoginSessions:
         assert "set-cookie" not in res.headers
         assert c.get("/", follow_redirects=False).status_code == 303
 
-    def test_next_path_cannot_leave_the_site(self, admin_client):
+    @pytest.mark.parametrize(
+        ("requested", "expected"),
+        [
+            ("//evil.example/x", "/"),
+            ("///evil.example", "/"),
+            ("/\\evil.example", "/"),
+            ("/\t/evil.example", "/"),
+            ("https://evil.example/", "/"),
+            ("javascript:alert(1)", "/"),
+            ("", "/"),
+            ("/activity?x=1", "/activity?x=1"),
+            ("/ssh-blocklist.txt?min_events=5", "/ssh-blocklist.txt?min_events=5"),
+        ],
+    )
+    def test_next_path_cannot_leave_the_site(self, admin_client, requested, expected):
         c, user, password = admin_client
-        evil = c.post(
+        res = c.post(
             "/login",
-            data={"username": user, "password": password, "next": "//evil.example/x"},
+            data={"username": user, "password": password, "next": requested},
             follow_redirects=False,
         )
-        assert evil.headers["location"] == "/"
-        local = c.post(
-            "/login",
-            data={"username": user, "password": password, "next": "/activity?x=1"},
-            follow_redirects=False,
-        )
-        assert local.headers["location"] == "/activity?x=1"
+        assert res.status_code == 303
+        assert res.headers["location"] == expected
+
+    def test_sign_in_form_does_not_carry_a_remote_next_path(self, admin_client):
+        c, *_ = admin_client
+        page = c.get("/login", params={"next": "//evil.example/x"})
+        assert page.status_code == 200
+        assert 'name="next" value="/"' in page.text
+        assert "evil.example" not in page.text
 
     def test_expired_session_is_rejected(self, admin_client):
         c, user, password = admin_client

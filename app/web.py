@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlsplit
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import (
@@ -343,13 +343,27 @@ def _request_is_https(request: Request) -> bool:
     return False
 
 
+def _is_local_path(raw: str | None) -> bool:
+    """True for a same-origin path: one leading slash, no authority tricks.
+
+    A path that starts with `//` (or contains a backslash, which some browsers
+    treat as a slash) is protocol-relative and leaves the site; control
+    characters can split the header. Anything else is treated as a local path;
+    the parsed form is checked separately with `urlsplit`.
+    """
+    if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
+        return False
+    return all(ord(char) >= 32 for char in raw)
+
+
 def _safe_next_path(raw: str | None) -> str:
     """Only a local path may be used as the post-login destination."""
-    if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
+    if not _is_local_path(raw):
         return "/"
-    if any(ord(char) < 32 for char in raw):
+    parsed = urlsplit(raw or "")
+    if parsed.scheme or parsed.netloc:
         return "/"
-    return raw
+    return raw or "/"
 
 
 def _basic_admin_auth(request: Request) -> bool:
@@ -785,7 +799,17 @@ async def login_submit(request: Request) -> Any:
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     username = values.get("username", [""])[0].strip()
     password = values.get("password", [""])[0]
-    next_path = _safe_next_path(values.get("next", ["/"])[0])
+    # This is the app's only open-redirect sink, so the check is spelled out
+    # here instead of only in _safe_next_path: static analysis trusts a guard it
+    # can see dominate the redirect, and a value-returning helper hides it. The
+    # rules are the same ones the form field is rendered with.
+    requested = values.get("next", ["/"])[0]
+    parsed = urlsplit(requested)
+    next_path = (
+        requested
+        if not parsed.scheme and not parsed.netloc and _is_local_path(requested)
+        else "/"
+    )
     throttle_key = _throttle_key(_client_ip(request))
     try:
         _check_throttle(throttle_key)
