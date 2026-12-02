@@ -110,7 +110,7 @@ host: without it there is no way back from a migration you regret.
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
 3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and a restart issues a fresh one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
-4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the settings drawer to end the session. For the IP list use `http://your-server:8080/ssh-blocklist.txt`.
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the settings drawer to end the session. To read the IP list in the browser open `http://your-server:8080/ssh-blocklist.txt` while signed in; a firewall consumes the `blocklist` CLI instead (see [Blocklist enforcement](#blocklist-enforcement)).
 
 ## Development
 
@@ -162,7 +162,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `DASHBOARD_IP_LIMIT` | `200` | Per-IP rows rendered on the dashboard |
 | `API_IP_LIMIT` | `5000` | Maximum `/api/ips` page size |
 | `BACKUP_KEEP` | `0` | Default `--keep` for `maintenance.py backup`: how many auto-named backups to retain (0 keeps all) |
-| `BLOCKLIST_MIN_EVENTS` | `5` | Events required inside the window before an address is listed by the firewall feed |
+| `BLOCKLIST_MIN_EVENTS` | `5` | Events required inside the window before an address is listed by the blocklist command |
 | `BLOCKLIST_WINDOW_HOURS` | `24` | Window for that count (0 = all recorded history) |
 | `BLOCKLIST_MAX_IPS` | `10000` | Maximum addresses emitted by one blocklist run |
 | `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For`; required for first-run setup to trust the real client address |
@@ -269,13 +269,26 @@ reverse proxy if the dashboard is public.
 
 ### Blocklist enforcement
 
-The recorded events can drive a host firewall:
+The recorded events can drive a host firewall. The firewall path is the
+maintenance CLI, run on the Docker host:
 
-- `GET /ssh-blocklist.txt` returns every address ever seen. Add
-  `?min_events=5&window_hours=24` to receive only addresses that crossed a
-  threshold, which is what a firewall should consume.
-- `python -m app.maintenance blocklist` emits the same filtered list as plain
-  text (one address per line) or JSON with per-IP counts.
+- `python -m app.maintenance blocklist` emits the filtered list as plain text
+  (one address per line) or JSON with per-IP counts. `--min-events` and
+  `--window-hours` default to `BLOCKLIST_MIN_EVENTS` and `BLOCKLIST_WINDOW_HOURS`.
+- `deploy/blocklist-sync.sh` runs that command inside the container on a timer
+  and applies the result to an nftables set (setup below). It needs no open HTTP
+  port and no dashboard credentials.
+
+`GET /ssh-blocklist.txt` is a dashboard view, not a feed. It sits behind the
+same sign-in as the rest of the dashboard, so an unauthenticated request is
+redirected to `/login` instead of returning addresses. Signed in it returns
+every address ever seen, or the threshold-filtered list with
+`?min_events=5&window_hours=24`. Basic auth with an admin account works from a
+script, but those credentials also manage the dashboard and cannot be scoped, so
+do not hand them to a firewall. There is deliberately no separate read-only feed
+token: it would add a second stored, rotated, rate-limited credential for a list
+the host can already generate locally, and the CLI plus timer covers the
+firewall without exposing the dashboard at all.
 
 Only globally routable IPv4 addresses are emitted. Invalid rows, IPv6 and
 private, loopback or documentation ranges are dropped before rendering, so a

@@ -929,13 +929,14 @@ def blocklist(
     window_hours: int = Query(default=0, ge=0, le=87_600),
     limit: int = Query(default=config.BLOCKLIST_MAX_IPS, ge=1, le=config.BLOCKLIST_MAX_IPS),
 ) -> Any:
-    """Raw IP feed, or a filtered one for firewall consumption.
+    """Raw address list, or a threshold-filtered one, for the dashboard.
 
-    The default (no ``min_events``) returns every address ever seen, which is
-    useful for eyeballing but far too broad to block. Firewalls should pass
-    ``min_events`` (and optionally ``window_hours``) to receive only repeated
-    sources, with non-routable addresses removed by the same validation the
-    maintenance CLI uses.
+    This route is behind the dashboard sign-in like every other data route, so
+    it is a view rather than a firewall feed: the host firewall consumes
+    ``python -m app.maintenance blocklist`` (see ``deploy/blocklist-sync.sh``).
+    The default (no ``min_events``) returns every address ever seen; ``min_events``
+    (and optionally ``window_hours``) narrows it to repeated sources, with
+    non-routable addresses removed by the same validation the CLI uses.
     """
     if setup_required():
         return setup_response()

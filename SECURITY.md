@@ -76,8 +76,9 @@ intentional:
   after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or included in
   redirects. It is issued whenever the install has no dashboard account,
   including databases upgraded from before the setup feature.
-- `maintenance.py blocklist` (and `/ssh-blocklist.txt?min_events=...`) parse
-  addresses with Python's `ipaddress` and emit only globally routable IPv4, so
+- `maintenance.py blocklist` (the firewall path, driven by
+  `deploy/blocklist-sync.sh`) and the authenticated `/ssh-blocklist.txt` view
+  parse addresses with Python's `ipaddress` and emit only globally routable IPv4, so
   attacker-influenced rows can neither inject firewall syntax nor cause private
   or loopback ranges to be blocked. The optional host-side sync script runs as
   root, manages one nftables set and flushes only that set.
