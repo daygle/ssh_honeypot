@@ -3,28 +3,29 @@
 Install Docker first. Docker's official apt repository:
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y ca-certificates curl
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
+sapt-get update
+apt-get install -y ca-certificates curl
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
-sudo apt-get update
-sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-sudo usermod -aG docker $USER && newgrp docker
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+usermod -aG docker $USER && newgrp docker
 ```
 
 Or Docker's convenience script (same result, fewer steps):
 
 ```bash
-curl -fsSL https://get.docker.com | sudo sh
-sudo usermod -aG docker $USER && newgrp docker
+curl -fsSL https://get.docker.com | sh
+usermod -aG docker $USER && newgrp docker
 ```
 
 Then clone and run:
 
 ```bash
-git clone <this repo> ssh_honeypot && cd ssh_honeypot
+cd /opt/
+git clone https://github.com/daygle/ssh_honeypot
 ```
 
 The honeypot takes host port **22**. Before starting it, move your real SSH daemon off 22 (keep your current SSH session open the whole time):
@@ -39,7 +40,7 @@ ssh -p 2222 youruser@your-server    # verify from a second terminal
 Only then start the honeypot:
 
 ```bash
-docker compose up -d --build   # from the ssh_honeypot checkout
+docker compose up -d --build
 docker compose logs -f
 ```
 
@@ -50,8 +51,8 @@ Dashboard: `http://your-server:8080`.
 Stop / remove:
 
 ```bash
-docker compose down          # keeps the data volume
-docker compose down -v       # also wipes recorded history
+docker compose down
+docker compose down -v
 ```
 
 ## Updating
@@ -59,9 +60,9 @@ docker compose down -v       # also wipes recorded history
 Pull the new code and rebuild the image:
 
 ```bash
-cd ssh_honeypot
+cd /opt/ssh_honeypot
 git pull
-docker compose build         # required: a restart alone keeps the old image
+docker compose build
 docker compose up -d
 ```
 
