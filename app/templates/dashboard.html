@@ -118,52 +118,121 @@
   .settings-toggle:hover { border-color: rgba(76, 194, 255, .5); background: rgba(16, 27, 43, .9); }
   .settings-toggle:active { transform: translateY(1px); }
   .settings-toggle .gear { color: var(--sky); }
-  .settings-toggle .chev { color: var(--muted); transition: transform .2s ease; }
-  .settings-toggle[aria-expanded="true"] .chev { transform: rotate(180deg); }
+  .settings-toggle[aria-expanded="true"] { border-color: rgba(76, 194, 255, .55); background: rgba(16, 27, 43, .95); }
+  .topnav button {
+    background: none; border: 0; padding: 0; cursor: pointer;
+    color: var(--muted); font: inherit; font-size: .86rem; letter-spacing: .01em;
+  }
+  .topnav button:hover, .topnav button[aria-expanded="true"] { color: var(--text); }
 
-  .settings-panel {
-    position: absolute; top: calc(100% + .45rem); right: 0;
-    width: 22rem;
-    background: rgba(12, 18, 28, .98);
-    backdrop-filter: blur(14px);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    box-shadow: 0 12px 32px rgba(0, 0, 0, .45), 0 1px 0 rgba(76, 194, 255, .08) inset;
-    padding: .85rem 1rem;
-    z-index: 50;
+  /* ---------- settings drawer ---------- */
+  .settings-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(4, 7, 12, .62);
+    backdrop-filter: blur(2px);
+    z-index: 55;
   }
-  .topbar { position: relative; }
-  .topbar .top-right { position: relative; }
-  .settings-row {
-    display: flex; align-items: center; gap: .55rem;
-    padding: .34rem 0;
+  .settings-sheet {
+    position: fixed; top: 0; right: 0; bottom: 0;
+    width: min(26rem, 100vw);
+    display: flex; flex-direction: column;
+    background: linear-gradient(165deg, #122035, var(--panel));
+    border-left: 1px solid var(--line);
+    box-shadow: -20px 0 60px rgba(0, 0, 0, .5);
+    z-index: 60;
+    animation: sheet-in .18s ease-out;
   }
-  .settings-row + .settings-row { border-top: 1px solid var(--line-soft); }
-  .settings-row .chip { max-width: 16rem; }
-  .settings-section { padding: .1rem 0; }
-  .settings-section-head {
-    font-size: .66rem; letter-spacing: .14em; color: var(--dim);
-    text-transform: uppercase; padding: .5rem .05rem .32rem;
+  .settings-sheet[hidden], .settings-backdrop[hidden] { display: none; }
+  @keyframes sheet-in {
+    from { opacity: .4; transform: translateX(1.5rem); }
+    to { opacity: 1; transform: none; }
   }
-  .settings-section-head + .settings-row { padding-top: 0; }
-  .settings-actions { padding-top: .28rem; padding-bottom: .28rem; }
-  .settings-actions .chip + .chip { margin-left: .5rem; }
-  .settings-reset { margin-top: 0; padding-top: 0; }
-  .settings-reset .chip { font-size: .7rem; padding: .26rem .55rem; opacity: .8; }
-  .settings-reset .chip:hover { opacity: 1; color: var(--rose); border-color: rgba(255, 107, 129, .4); }
+  @media (prefers-reduced-motion: reduce) { .settings-sheet { animation: none; } }
+  .settings-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem;
+    padding: 1.1rem 1.25rem 1rem;
+    border-bottom: 1px solid var(--line-soft);
+    background: #0f1a29;
+  }
+  .settings-eyebrow { font-size: .64rem; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
+  .settings-head h2 { margin: .18rem 0 0; font-size: 1.28rem; letter-spacing: -.02em; }
+  .settings-close {
+    flex: none; width: 2rem; height: 2rem; display: grid; place-items: center;
+    background: rgba(16, 27, 43, .7); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--muted); cursor: pointer; font-size: .95rem; line-height: 1;
+  }
+  .settings-close:hover { color: var(--text); border-color: rgba(76, 194, 255, .5); }
+  .settings-body { overflow-y: auto; padding: .35rem 1.25rem 1.5rem; }
+  .settings-group { padding: 1rem 0; }
+  .settings-group + .settings-group { border-top: 1px solid var(--line-soft); }
+  .settings-group h3 {
+    margin: 0; font-size: .68rem; letter-spacing: .15em;
+    text-transform: uppercase; color: var(--dim);
+  }
+  .settings-help { margin: .35rem 0 0; font-size: .78rem; color: var(--muted); }
+  .settings-field { margin-top: .8rem; }
+  .settings-field label { display: block; margin-bottom: .3rem; font-size: .8rem; color: var(--text); }
+  .settings-check {
+    display: flex; align-items: center; gap: .5rem; margin-top: .8rem;
+    font-size: .8rem; color: var(--text); cursor: pointer;
+  }
+  .settings-check input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--sky); cursor: pointer; }
+  .settings-control {
+    width: 100%; padding: .48rem .55rem;
+    color: var(--text); background: rgba(7, 11, 18, .7);
+    border: 1px solid var(--line); border-radius: 8px;
+    font: inherit; font-size: .82rem;
+  }
+  .settings-control:focus { outline: none; border-color: var(--sky); }
+  .settings-inline { display: flex; align-items: center; justify-content: space-between; gap: .8rem; }
+  .settings-inline label { margin: 0; }
+  .settings-inline-controls { display: inline-flex; align-items: center; gap: .4rem; }
+  .settings-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
+  .settings-actions .chip:disabled { opacity: .5; cursor: not-allowed; }
+  .settings-link {
+    display: inline-block; margin-top: .9rem; padding: 0; background: none;
+    border: 0; cursor: pointer; color: var(--sky); font: inherit; font-size: .78rem;
+    text-decoration: underline; text-underline-offset: 3px;
+  }
+  .settings-link:hover { color: var(--text); }
+  .settings-link[hidden] { display: none; }
+  .settings-session-user { margin: .55rem 0 .1rem; font-size: .82rem; color: var(--text); }
+  .settings-session-user strong { font-family: var(--mono); }
+  .settings-subhead {
+    margin: 1rem 0 .15rem; font-size: .68rem; letter-spacing: .15em;
+    text-transform: uppercase; color: var(--dim);
+  }
+  .settings-facts {
+    display: grid; grid-template-columns: auto 1fr; gap: .35rem .8rem;
+    margin: .7rem 0 0; font-size: .78rem;
+  }
+  .settings-facts dt { color: var(--muted); }
+  .settings-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+  .settings-log { list-style: none; margin: .45rem 0 0; padding: 0; font-size: .72rem; color: var(--muted); }
+  .settings-log li { padding: .22rem 0; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+  .settings-log li:last-child { border-bottom: 0; }
+  .settings-details { margin-top: .9rem; }
+  .settings-details summary { cursor: pointer; font-size: .8rem; color: var(--sky); }
+  .settings-details summary:hover { color: var(--text); }
+  .settings-details[open] summary { margin-bottom: .55rem; }
+  .settings-help.ok { color: var(--emerald); }
+  .settings-help.err { color: var(--rose); }
   .retention-input {
     max-width: 5rem; width: 5rem;
     font-family: var(--mono); font-size: .76rem;
-    padding: .26rem .45rem; border-radius: 7px;
+    padding: .32rem .45rem; border-radius: 7px;
     background: rgba(7, 11, 18, .7); border: 1px solid var(--line);
     color: var(--text); outline: none;
   }
   .retention-input:focus { border-color: var(--sky); }
-  .retention-status { padding: .1rem .05rem; min-height: 1.1rem; }
-  .retention-status-msg { font-size: .74rem; color: var(--muted); }
+  .retention-input:disabled { opacity: .55; cursor: not-allowed; }
+  .retention-status-msg { margin: .7rem 0 0; font-size: .74rem; color: var(--muted); }
   .retention-status-msg.ok { color: var(--emerald); }
   .retention-status-msg.err { color: var(--rose); }
-  .settings-actions.disabled { opacity: .5; pointer-events: none; }
+  .signout { margin: .85rem 0 0; display: inline-flex; }
+  .settings-sheet .signout .chip { border-color: rgba(255, 107, 129, .35); color: var(--rose); }
+  .settings-sheet .signout .chip:hover { border-color: rgba(255, 107, 129, .65); color: var(--rose); }
+  body.settings-open { overflow: hidden; }
 
   /* ---------- hero ---------- */
   .hero { padding: 4.25rem 0 2.75rem; }
@@ -442,60 +511,14 @@
       <a href="#overview">Overview</a>
       <a href="#activity">Activity</a>
       <a href="#feed">SSH Blocklist Feed</a>
+      <button id="settings-open" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel">Settings</button>
     </nav>
     <div class="top-right" id="top-right">
       <span class="clock mono" id="utc-clock">--:--:--</span>
       <span class="pill" id="pill"><span class="dot"></span><span id="pill-text">Live · Port {{ honeypot_port }}</span></span>
-      <button class="settings-toggle" id="settings-toggle" type="button" aria-label="Display preferences" aria-expanded="false" aria-controls="settings-panel" title="Display preferences">
+      <button class="settings-toggle" id="settings-toggle" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel" title="Settings">
         <svg class="gear" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
-        <svg class="chev" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
       </button>
-      <div class="settings-panel" id="settings-panel" role="region" aria-label="Display preferences" hidden>
-        <div class="settings-section">
-          <div class="settings-section-head">Display</div>
-          <div class="settings-row">
-            <label class="muted" for="format-select">Format</label>
-            <select class="chip" id="format-select" aria-label="Date and time format">
-              <option value="{{ date_format }}">2026-02-15 14:03:22</option>
-              <option value="%Y-%m-%d %H:%M %Z">2026-02-15 14:03</option>
-              <option value="%a %Y-%m-%d %H:%M %Z">Mon 2026-02-15 14:03</option>
-              <option value="%m/%d/%Y %I:%M:%S %p %Z">02/15/2026 02:03:22 PM</option>
-            </select>
-          </div>
-          <div class="settings-row">
-            <label class="muted" for="timezone-select">Zone</label>
-            <select class="chip" id="timezone-select" aria-label="Timezone"></select>
-          </div>
-          <div class="settings-row">
-            <label class="muted" for="relative-select">Ago</label>
-            <select class="chip" id="relative-select" aria-label="Relative time style">
-              <option value="compact">2h</option>
-              <option value="verbose">2 hours</option>
-            </select>
-          </div>
-          <div class="settings-row settings-actions">
-            <button class="chip" id="reset-prefs" type="button">Reset to defaults</button>
-          </div>
-        </div>
-        <div class="settings-section">
-          <div class="settings-section-head">Retention</div>
-          <div class="settings-row">
-            <label class="muted" for="retention-days-input">Keep events for</label>
-            <input class="chip retention-input" id="retention-days-input" type="number"
-                   min="1" max="9999" step="1"
-                   value="{{ retention.days }}"
-                   aria-label="Retention window in days">
-            <span class="muted">days</span>
-          </div>
-          <div class="settings-row" id="retention-status">
-            <span class="retention-status-msg" id="retention-status-msg"></span>
-          </div>
-          <div class="settings-row settings-actions">
-            <button class="chip" id="retention-save" type="button">Save</button>
-            <button class="chip" id="retention-purge" type="button">Purge now</button>
-          </div>
-        </div>
-      </div>
     </div>
   </div>
 </header>
@@ -577,7 +600,7 @@
           {% if retention.admin_enabled %}
           Adjust the window in the settings panel (gear menu) and use <strong>Purge now</strong> there to remove old events.
           {% else %}
-          <span class="dimmed">Admin credentials not configured — set WEB_ADMIN_USER / WEB_ADMIN_PASS to enable manual purge.</span>
+          <span class="dimmed">No dashboard account yet — open the setup link (token in <code>DATA_DIR/setup_token</code>) to enable manual purge.</span>
           {% endif %}
         </p>
       </div>
@@ -706,6 +729,149 @@
   </div>
 </footer>
 
+<div class="settings-backdrop" id="settings-backdrop" hidden></div>
+<aside class="settings-sheet" id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1" hidden>
+  <div class="settings-head">
+    <div>
+      <div class="settings-eyebrow">Dashboard</div>
+      <h2 id="settings-title">Settings</h2>
+    </div>
+    <button class="settings-close" id="settings-close" type="button" aria-label="Close settings">✕</button>
+  </div>
+  <div class="settings-body">
+    <section class="settings-group" aria-labelledby="settings-appearance">
+      <h3 id="settings-appearance">Appearance</h3>
+      <p class="settings-help">Applies to this browser only; saved in local storage.</p>
+      <div class="settings-field">
+        <label for="format-select">Date and time format</label>
+        <select class="settings-control" id="format-select">
+          <option value="{{ date_format }}">ISO · 2026-02-15 14:03:22</option>
+          <option value="%Y-%m-%d %H:%M %Z">Short · 2026-02-15 14:03</option>
+          <option value="%a %Y-%m-%d %H:%M %Z">Weekday · Mon 2026-02-15 14:03</option>
+          <option value="%m/%d/%Y %I:%M:%S %p %Z">US · 02/15/2026 02:03:22 PM</option>
+        </select>
+      </div>
+      <div class="settings-field">
+        <label for="timezone-select">Time zone</label>
+        <select class="settings-control" id="timezone-select"></select>
+      </div>
+      <div class="settings-field">
+        <label for="relative-select">Relative times</label>
+        <select class="settings-control" id="relative-select">
+          <option value="compact">Compact · 2h ago</option>
+          <option value="verbose">Verbose · 2 hours ago</option>
+        </select>
+      </div>
+      <button class="settings-link" id="reset-prefs" type="button">Reset display preferences</button>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-data">
+      <h3 id="settings-data">Data</h3>
+      {% if retention.admin_enabled %}
+      <p class="settings-help">Server-wide: how long captured events are kept before they become purge candidates.</p>
+      <label class="settings-check" for="retention-off">
+        <input id="retention-off" type="checkbox">
+        <span>Keep every event (turn retention off)</span>
+      </label>
+      <div class="settings-field settings-inline">
+        <label for="retention-days-input">Keep events for</label>
+        <span class="settings-inline-controls">
+          <input class="retention-input" id="retention-days-input" type="number"
+                 min="1" max="9999" step="1"
+                 value="{{ retention.days }}"
+                 aria-label="Retention window in days">
+          <span class="muted">days</span>
+        </span>
+      </div>
+      <p class="retention-status-msg" id="retention-status-msg" role="status"></p>
+      <div class="settings-actions">
+        <button class="chip" id="retention-save" type="button">Save window</button>
+        <button class="chip" id="retention-purge" type="button">Purge now</button>
+      </div>
+      {% else %}
+      <p class="settings-help">No dashboard account exists yet, so retention cannot be changed here.
+        Open <a href="/setup">/setup</a> from this machine or a private network to create one.</p>
+      {% endif %}
+      {% if retention.admin_enabled %}
+      <a class="settings-link" href="#retention" id="settings-retention-link"{% if not retention.enabled %} hidden{% endif %}>
+        {{ retention.older_than }} event{{ 's' if retention.older_than != 1 }} older than {{ retention.days }} day{{ 's' if retention.days != 1 }}
+      </a>
+      {% endif %}
+    </section>
+    {% if retention.admin_enabled %}
+    <section class="settings-group" aria-labelledby="settings-server">
+      <h3 id="settings-server">Server</h3>
+      <p class="settings-help">Read-only; change these through environment variables.</p>
+      <dl class="settings-facts">
+        <dt>Honeypot</dt>
+        <dd class="mono">port {{ server.honeypot_port }}{% if not server.honeypot_enabled %} · listener off{% endif %}</dd>
+        <dt>Database</dt>
+        <dd class="mono">{{ server.db_path }}</dd>
+        <dt>Runtime</dt>
+        <dd>Python {{ server.python }} · up {{ server.uptime }}</dd>
+        <dt>Setup</dt>
+        <dd>{% if server.setup_trust_local %}Local network may create the account{% else %}Setup token required from every address{% endif %}{% if server.setup_token_on_disk %} · token on disk{% endif %}</dd>
+        <dt>Trusted proxies</dt>
+        <dd>{{ server.trusted_proxies }} configured</dd>
+        <dt>Auto-purge</dt>
+        <dd>{% if server.auto_purge %}Every {{ server.purge_minutes }} minutes{% else %}Off{% endif %}</dd>
+      </dl>
+      {% if recent_actions %}
+      <h4 class="settings-subhead">Recent admin actions</h4>
+      <ul class="settings-log">
+        {% for entry in recent_actions %}
+        <li><span class="mono">{{ entry.ts | datefmt }}</span> {{ entry.action }}{% if entry.detail %} · {{ entry.detail }}{% endif %} <span class="dimmed">{{ entry.actor }}</span></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </section>
+    {% endif %}
+    <section class="settings-group" aria-labelledby="settings-session">
+      <h3 id="settings-session">Session</h3>
+      {% if admin_name %}
+      <p class="settings-session-user">Signed in as <strong>{{ admin_name }}</strong></p>
+      <p class="settings-help">Sessions expire automatically after {{ session_ttl_hours }} hours.</p>
+      {% else %}
+      <p class="settings-session-user">Signed in with the dashboard credentials.</p>
+      {% endif %}
+      {% if retention.admin_enabled %}
+      {% if password_changeable %}
+      <details class="settings-details">
+        <summary>Change password</summary>
+        <form id="password-form" method="post" action="/login" autocomplete="off">
+          <div class="settings-field">
+            <label for="password-current">Current password</label>
+            <input class="settings-control" id="password-current" type="password"
+                   autocomplete="current-password" required>
+          </div>
+          <div class="settings-field">
+            <label for="password-new">New password</label>
+            <input class="settings-control" id="password-new" type="password"
+                   autocomplete="new-password" minlength="12" required>
+          </div>
+          <div class="settings-field">
+            <label for="password-confirm">Confirm new password</label>
+            <input class="settings-control" id="password-confirm" type="password"
+                   autocomplete="new-password" minlength="12" required>
+          </div>
+          <p class="settings-help" id="password-status" role="status"></p>
+          <div class="settings-actions">
+            <button class="chip" id="password-save" type="submit">Update password</button>
+          </div>
+        </form>
+      </details>
+      {% else %}
+      <p class="settings-help">This install signs in with <span class="mono">WEB_ADMIN_USER</span>
+        and <span class="mono">WEB_ADMIN_PASS</span>; change those to rotate the password.</p>
+      {% endif %}
+      <button class="settings-link" id="sign-out-all" type="button">Sign out everywhere</button>
+      <form class="signout" method="post" action="/logout">
+        <button class="chip" type="submit">Sign out</button>
+      </form>
+      {% endif %}
+    </section>
+  </div>
+</aside>
+
 <script nonce="{{ csp_nonce }}">
   const $ = (sel) => document.querySelector(sel);
   const DEFAULT_DATE_FORMAT = {{ date_format | tojson }};
@@ -713,6 +879,9 @@
   const CAN_DELETE = {{ retention.admin_enabled | tojson }};
   const DEFAULT_RETENTION_DAYS = {{ retention.days | tojson }};
   let activeRetentionDays = DEFAULT_RETENTION_DAYS;
+  // The last window the server had, so unticking "keep every event" offers
+  // something sensible to save instead of an empty field.
+  let lastRetentionDays = DEFAULT_RETENTION_DAYS > 0 ? DEFAULT_RETENTION_DAYS : 30;
   const RECENT_COLSPAN = CAN_DELETE ? 8 : 7;
   let activeDateFormat = DEFAULT_DATE_FORMAT;
   let activeTimezone = 'UTC';
@@ -798,32 +967,96 @@
   }
 
   function initializePreferences() {
-    const settingsToggle = $('#settings-toggle');
-    const settingsPanel = $('#settings-panel');
-    if (settingsToggle && settingsPanel) {
-      settingsToggle.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const open = settingsToggle.getAttribute('aria-expanded') === 'true';
-        settingsToggle.setAttribute('aria-expanded', String(!open));
-        settingsPanel.toggleAttribute('hidden', open);
-      });
-      document.addEventListener('click', (e) => {
-        if (!settingsPanel.hidden &&
-            !settingsPanel.contains(e.target) &&
-            !settingsToggle.contains(e.target)) {
-          settingsToggle.setAttribute('aria-expanded', 'false');
-          settingsPanel.setAttribute('hidden', '');
+    const sheet = $('#settings-panel');
+    const backdrop = $('#settings-backdrop');
+    const openers = [$('#settings-open'), $('#settings-toggle')].filter(Boolean);
+    const closeBtn = $('#settings-close');
+    let lastFocused = null;
+
+    // Landmarks behind the drawer. aria-modal claims they are unavailable, so
+    // they also leave the tab order and the accessibility tree while it is open.
+    const pageRegions = [...document.querySelectorAll('.topbar, main, footer')];
+
+    function setSettingsHash(open) {
+      try {
+        if (open) history.replaceState(null, '', '#settings');
+        else if (location.hash === '#settings') {
+          history.replaceState(null, '', location.pathname + location.search);
         }
-      });
-      $('#reset-prefs')?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        localStorage.removeItem(FORMAT_KEY);
-        localStorage.removeItem(TIMEZONE_KEY);
-        localStorage.removeItem(RELATIVE_KEY);
-        location.reload();
-      });
-      wireRetention();
+      } catch (_) {
+        // History can be unavailable in a sandboxed frame; the drawer still works.
+      }
     }
+
+    function setSettingsOpen(open) {
+      if (!sheet || !backdrop) return;
+      if (open) lastFocused = document.activeElement;
+      sheet.hidden = !open;
+      backdrop.hidden = !open;
+      document.body.classList.toggle('settings-open', open);
+      pageRegions.forEach((el) => { el.inert = open; });
+      openers.forEach((el) => el.setAttribute('aria-expanded', String(open)));
+      setSettingsHash(open);
+      if (open) (closeBtn || sheet).focus();
+      else if (lastFocused && typeof lastFocused.focus === 'function') lastFocused.focus();
+    }
+
+    function focusableInSheet() {
+      if (!sheet) return [];
+      const selector = 'a[href], button:not([disabled]), input:not([disabled]), ' +
+        'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return [...sheet.querySelectorAll(selector)].filter((el) => el.offsetParent !== null);
+    }
+
+    openers.forEach((el) => el.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setSettingsOpen(Boolean(sheet && sheet.hidden));
+    }));
+    closeBtn?.addEventListener('click', () => setSettingsOpen(false));
+    backdrop?.addEventListener('click', () => setSettingsOpen(false));
+    document.addEventListener('keydown', (e) => {
+      if (!sheet || sheet.hidden) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSettingsOpen(false);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      // The drawer is aria-modal, so keyboard focus has to stay inside it.
+      const items = focusableInSheet();
+      if (items.length === 0) {
+        e.preventDefault();
+        sheet.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !sheet.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !sheet.contains(active))) {
+        e.preventDefault();
+        first.focus();
+      }
+    });
+    $('#settings-retention-link')?.addEventListener('click', () => setSettingsOpen(false));
+    $('#reset-prefs')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      localStorage.removeItem(FORMAT_KEY);
+      localStorage.removeItem(TIMEZONE_KEY);
+      localStorage.removeItem(RELATIVE_KEY);
+      location.reload();
+    });
+    wireRetention();
+    wireSession();
+    // Opening /#settings (a bookmark, or a link into this drawer) starts open.
+    if (location.hash === '#settings') setSettingsOpen(true);
+    window.addEventListener('hashchange', () => {
+      const shouldBeOpen = location.hash === '#settings';
+      if (shouldBeOpen !== Boolean(sheet && !sheet.hidden)) setSettingsOpen(shouldBeOpen);
+    });
     const formatSelect = $('#format-select');
     const timezoneSelect = $('#timezone-select');
     const relativeSelect = $('#relative-select');
@@ -872,10 +1105,40 @@
     el.className = 'retention-status-msg ' + (kind || '');
   }
 
-  function disableRetentionActions(disabled) {
-    const row = $('#retention-status');
-    if (!row) return;
-    row.classList.toggle('disabled', disabled);
+  function setRetentionBusy(busy) {
+    ['#retention-save', '#retention-purge'].forEach((sel) => {
+      const btn = $(sel);
+      if (btn) btn.disabled = busy;
+    });
+  }
+
+  const dayLabel = (n) => `${n} day${n === 1 ? '' : 's'}`;
+  const eventLabel = (n) => `${n} event${n === 1 ? '' : 's'}`;
+
+  function retentionSummary(days, olderThan) {
+    return `Keeping events for ${dayLabel(days)}; ${eventLabel(olderThan)} older than that.`;
+  }
+
+  // Mirror the server's window into the whole drawer: the off switch, the number
+  // field (which keeps the last real window so re-enabling is one save) and the
+  // link into the retention card, which the server renders.
+  function applyRetention(days, olderThan) {
+    activeRetentionDays = days;
+    if (days > 0) lastRetentionDays = days;
+    const off = $('#retention-off');
+    if (off) off.checked = days === 0;
+    const input = $('#retention-days-input');
+    if (input) {
+      input.value = days > 0 ? days : lastRetentionDays;
+      input.disabled = days === 0;
+    }
+    const link = $('#settings-retention-link');
+    if (link) {
+      link.hidden = days === 0;
+      if (days > 0 && olderThan !== undefined) {
+        link.textContent = `${eventLabel(olderThan)} older than ${dayLabel(days)}`;
+      }
+    }
   }
 
   async function loadRetention() {
@@ -883,98 +1146,174 @@
       const res = await fetch('/api/retention', { cache: 'no-store' });
       if (!res.ok) throw new Error('retention fetch failed');
       const data = await res.json();
-      activeRetentionDays = data.retention_days;
-      const input = $('#retention-days-input');
-      if (input) input.value = activeRetentionDays;
-      if (data.enabled) {
-        retentionStatusMsg(`Keeping events for ${data.retention_days} day${data.retention_days === 1 ? '' : 's'}; ` +
-          `${data.older_than} event${data.older_than === 1 ? '' : 's'} older than that.`);
-      } else {
-        retentionStatusMsg('Retention is off — all events are kept.');
-      }
+      applyRetention(data.retention_days, data.older_than);
+      retentionStatusMsg(data.enabled
+        ? retentionSummary(data.retention_days, data.older_than)
+        : 'Retention is off — all events are kept.');
     } catch (err) {
       retentionStatusMsg('Could not load retention settings.');
     }
   }
 
+  // How many events a different window would make purge candidates; null when
+  // the count cannot be fetched, so a shorter save can still warn.
+  async function countPurgeCandidates(days) {
+    try {
+      const res = await fetch(`/api/retention?days=${encodeURIComponent(days)}`, { cache: 'no-store' });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return typeof data.older_than === 'number' ? data.older_than : null;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function shorteningWarning(days, candidates) {
+    const opening = activeRetentionDays > 0
+      ? `Shorten retention from ${dayLabel(activeRetentionDays)} to ${dayLabel(days)}?`
+      : `Turn retention on, keeping ${dayLabel(days)}?`;
+    const tail = 'Nothing is deleted until the next retention check or a purge.';
+    if (candidates === 0) return `${opening} Nothing is older than that, so nothing would be purged.`;
+    if (candidates === null) return `${opening} Older events become purge candidates. ${tail}`;
+    return `${opening} ${eventLabel(candidates)} older than that would become purge candidates. ${tail}`;
+  }
+
   async function saveRetention() {
     const input = $('#retention-days-input');
     if (!input) return;
-    const raw = input.value;
-    if (raw === '' || isNaN(raw)) {
-      retentionStatusMsg('Enter a whole number of days (1-9999).', 'err');
-      return;
+    // The checkbox is the only way to send 0; the number field is a 1-9999
+    // window so a stray 0 cannot silently stop purging.
+    let days = 0;
+    if (!$('#retention-off')?.checked) {
+      const raw = input.value;
+      if (raw === '' || isNaN(raw)) {
+        retentionStatusMsg('Enter a whole number of days (1-9999).', 'err');
+        return;
+      }
+      days = Math.floor(Number(raw));
+      if (days < 1 || days > 9999) {
+        retentionStatusMsg('Enter a whole number of days between 1 and 9999, or tick "Keep every event".', 'err');
+        return;
+      }
     }
-    const days = Math.floor(Number(raw));
-    if (days < 0 || days > 9999) {
-      retentionStatusMsg('Enter a whole number of days between 0 and 9999.', 'err');
-      return;
+    // A smaller window queues deletions, so show what it would hit first.
+    if (days > 0 && (activeRetentionDays === 0 || days < activeRetentionDays)) {
+      if (!window.confirm(shorteningWarning(days, await countPurgeCandidates(days)))) return;
     }
-    disableRetentionActions(true);
+    setRetentionBusy(true);
     try {
       const res = await adminFetch('/api/retention', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ retention_days: days }),
       });
-      activeRetentionDays = res.retention_days;
-      input.value = activeRetentionDays;
-      retentionStatusMsg(
-        activeRetentionDays > 0
-          ? `Keeping events for ${activeRetentionDays} day${activeRetentionDays === 1 ? '' : 's'}; ` +
-            `${res.older_than} event${res.older_than === 1 ? '' : 's'} older than that.`
-          : 'Retention is off — all events are kept.',
-        'ok');
+      applyRetention(res.retention_days, res.older_than);
+      retentionStatusMsg(res.retention_days > 0
+        ? retentionSummary(res.retention_days, res.older_than)
+        : 'Retention is off — all events are kept.', 'ok');
       await refresh();
     } catch (err) {
       retentionStatusMsg(err.message === 'not authorized'
         ? 'Sign in as admin to change retention.'
         : 'Could not save retention settings.', 'err');
     } finally {
-      disableRetentionActions(false);
+      setRetentionBusy(false);
     }
   }
 
   async function purgeToRetention() {
-    if (!activeRetentionDays) {
+    const days = activeRetentionDays;
+    if (!days) {
       retentionStatusMsg('No retention window set — nothing to purge.', 'err');
       return;
     }
-    if (!window.confirm(`Purge every event older than ${activeRetentionDays} day${activeRetentionDays === 1 ? '' : 's'}? This cannot be undone.`)) return;
-    const btn = $('#retention-purge');
-    if (!btn) return;
-    delButtonState(btn, 'loading');
+    if (!window.confirm(`Purge every event older than ${dayLabel(days)}? This cannot be undone.`)) return;
+    setRetentionBusy(true);
     try {
-      const hours = activeRetentionDays * 24;
-      const res = await adminFetch('/api/events?older_than_hours=' + encodeURIComponent(hours), { method: 'DELETE' });
-      delButtonState(btn, 'ok');
-      const msg = document.createElement('span');
-      msg.className = 'chip';
-      msg.style.marginLeft = ' .5rem';
-      msg.textContent = `Purged ${res.total_removed} events`;
-      btn.after(msg);
-      setTimeout(() => { if (msg.parentNode) msg.remove(); }, 4000);
+      const res = await adminFetch(
+        '/api/events?older_than_hours=' + encodeURIComponent(days * 24),
+        { method: 'DELETE' },
+      );
       await refresh();
       await loadRetention();
-      setTimeout(() => { delButtonState(btn, 'reset'); }, 400);
+      retentionStatusMsg(`Purged ${eventLabel(res.total_removed)} older than ${dayLabel(days)}.`, 'ok');
     } catch (err) {
-      delButtonState(btn, 'err');
+      retentionStatusMsg('Could not purge events.', 'err');
+    } finally {
+      setRetentionBusy(false);
     }
   }
 
   function wireRetention() {
-    if (!CAN_DELETE) {
-      disableRetentionActions(true);
-      if ($('#retention-save')) $('#retention-save').textContent = 'Admin required';
-      if ($('#retention-purge')) $('#retention-purge').textContent = 'Admin required';
-      return;
-    }
+    // The server only renders these controls when an admin account exists.
+    if (!CAN_DELETE) return;
     $('#retention-save')?.addEventListener('click', (e) => { e.stopPropagation(); saveRetention(); });
     $('#retention-purge')?.addEventListener('click', (e) => { e.stopPropagation(); purgeToRetention(); });
     $('#retention-days-input')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); saveRetention(); }
     });
+    $('#retention-off')?.addEventListener('change', (e) => {
+      const off = e.currentTarget.checked;
+      const input = $('#retention-days-input');
+      if (input) input.disabled = off;
+      retentionStatusMsg(off
+        ? 'Saving will keep every event; nothing is deleted.'
+        : 'Saving will apply the window again.');
+    });
     loadRetention();
+  }
+
+  // ---- Session: password rotation and session revocation ----
+  function passwordStatus(text, kind) {
+    const el = $('#password-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'settings-help ' + (kind || '');
+  }
+
+  async function changePassword(event) {
+    event.preventDefault();
+    const current = $('#password-current');
+    const next = $('#password-new');
+    const confirm = $('#password-confirm');
+    const btn = $('#password-save');
+    if (!current || !next || !confirm) return;
+    if (!current.value) return passwordStatus('Enter your current password.', 'err');
+    if (next.value.length < 12) return passwordStatus('Choose a new password with at least 12 characters.', 'err');
+    if (next.value !== confirm.value) return passwordStatus('The new password confirmation does not match.', 'err');
+    if (btn) btn.disabled = true;
+    try {
+      await adminFetch('/api/admin/password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ current_password: current.value, new_password: next.value }),
+      });
+      // Changing the password revoked every session, this one included.
+      window.location.href = '/login';
+    } catch (err) {
+      passwordStatus(err.message === 'not authorized'
+        ? 'Sign in as admin to change the password.'
+        : (err.message || 'Could not update the password.'), 'err');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function signOutEverywhere() {
+    if (!window.confirm('Sign out of every session, including this one?')) return;
+    const btn = $('#sign-out-all');
+    if (btn) btn.disabled = true;
+    try {
+      await adminFetch('/api/admin/sign-out-all', { method: 'POST' });
+    } catch (err) {
+      // The cookie may already be dead; the sign-in page handles either case.
+    }
+    window.location.href = '/login';
+  }
+
+  function wireSession() {
+    if (!CAN_DELETE) return;
+    $('#password-form')?.addEventListener('submit', changePassword);
+    $('#sign-out-all')?.addEventListener('click', signOutEverywhere);
   }
 
   function renderStats(s) {
@@ -1040,6 +1379,11 @@
   async function refresh() {
     try {
       const res = await fetch('/api/stats', { cache: 'no-store' });
+      if (res.status === 401) {
+        // The session expired or was signed out elsewhere; ask for sign-in again.
+        window.location.assign('/login?next=' + encodeURIComponent(location.pathname));
+        return;
+      }
       if (!res.ok) throw new Error('stats fetch failed');
       const s = await res.json();
       renderStats(s);

@@ -32,7 +32,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -64,10 +64,36 @@ def _schema_v1(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_event_ts ON events (event, ts)")
 
 
+def _schema_v2(conn: sqlite3.Connection) -> None:
+    """Dashboard sessions and the admin audit log."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS admin_sessions (
+            token_hash TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            created TEXT NOT NULL,
+            expires TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS admin_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            detail TEXT
+        )
+        """
+    )
+
+
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "baseline events and settings schema", _schema_v1),
+    (2, "dashboard sessions and admin audit log", _schema_v2),
 )
 
 
@@ -121,6 +147,12 @@ MAX_FIELD_LEN = 512
 # that already existed before retention was configured stay at 0 (opt-in) so an
 # upgrade never deletes history on its own.
 DEFAULT_RETENTION_DAYS = 30
+
+# How many admin actions are kept in `admin_actions`. The table is append-only
+# from the dashboard's side, but it must not grow without bound, so the hourly
+# retention check drops everything older than the newest rows kept here. A few
+# hundred entries cover months of routine changes and purges.
+ADMIN_ACTIONS_KEEP = 500
 
 # Timestamp for the one-time setup token. Older installs have the token value
 # but no timestamp; init_db backfills it without invalidating the link.
@@ -344,10 +376,12 @@ def init_db() -> None:
             "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('admin_setup', ?)",
             ("complete" if legacy_install else "required",),
         )
-        state = conn.execute(
-            "SELECT value FROM app_settings WHERE key = 'admin_setup'"
-        ).fetchone()
-        if state and state["value"] == "required":
+        # The one-time setup link exists while the install has no dashboard
+        # account at all: a fresh database, or a database upgraded from before
+        # the setup feature that never had credentials. Environment-provided
+        # credentials or a stored account mean setup is already done.
+        env_credentials = bool(config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS)
+        if not env_credentials and not _stored_admin_credentials(conn):
             token = setup_token()
             created = _setup_token_created()
             if not token or _setup_token_expired(created):
@@ -380,12 +414,21 @@ def init_db() -> None:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 ("0" if existing_install else str(DEFAULT_RETENTION_DAYS),),
             )
+    purge_expired_admin_sessions()
     _write_setup_token_file(token)
 
 
 def admin_setup_required() -> bool:
     row = _connect().execute("SELECT value FROM app_settings WHERE key = 'admin_setup'").fetchone()
     return bool(row and row["value"] == "required")
+
+
+def _stored_admin_credentials(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT COUNT(*) AS found FROM app_settings "
+        "WHERE key IN ('admin_username', 'admin_salt', 'admin_password_hash')"
+    ).fetchone()
+    return bool(row and row["found"] == 3)
 
 
 def admin_credentials() -> dict[str, str] | None:
@@ -410,8 +453,19 @@ def setup_token() -> str | None:
     return row["value"] if row and row["value"] else None
 
 
-def complete_admin_setup(username: str, salt: str, password_hash: str, token: str) -> bool:
-    """Store the initial admin account once; concurrent setup requests cannot replace it."""
+def complete_admin_setup(
+    username: str,
+    salt: str,
+    password_hash: str,
+    token: str,
+    *,
+    require_token: bool = True,
+) -> bool:
+    """Store the initial admin account once; concurrent setup requests cannot replace it.
+
+    ``require_token`` is False only when the caller already established that the
+    request came from the local machine or a private network.
+    """
     conn = _connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -424,13 +478,20 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
         created = conn.execute(
             "SELECT value FROM app_settings WHERE key = ?", (SETUP_TOKEN_CREATED_KEY,)
         ).fetchone()
-        if (
-            not state
-            or state["value"] != "required"
-            or not stored_token
-            or not secrets.compare_digest(stored_token["value"].encode("utf-8"), token.encode("utf-8"))
-            or _setup_token_expired(created["value"] if created else None)
-        ):
+        # Setup is open for a fresh install ("required") and for an upgraded
+        # database that never had an account ("complete" with no credentials).
+        setup_open = bool(state) and (
+            state["value"] == "required"
+            or (state["value"] == "complete" and not _stored_admin_credentials(conn))
+        )
+        token_ok = not require_token or bool(
+            stored_token
+            and secrets.compare_digest(
+                stored_token["value"].encode("utf-8"), token.encode("utf-8")
+            )
+            and not _setup_token_expired(created["value"] if created else None)
+        )
+        if not setup_open or not token_ok:
             conn.rollback()
             return False
         conn.executemany(
@@ -451,6 +512,112 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
     except Exception:
         conn.rollback()
         raise
+
+
+# Dashboard sessions --------------------------------------------------------
+
+def create_admin_session(token_hash: str, username: str, ttl_hours: int) -> None:
+    """Record a signed-in session; only the hash of the cookie value is stored."""
+    # Sign-in is the natural moment to drop sessions nobody can use any more,
+    # so the table cannot grow for the lifetime of the deployment.
+    purge_expired_admin_sessions()
+    now = datetime.now(UTC)
+    expires = now + timedelta(hours=ttl_hours)
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO admin_sessions (token_hash, username, created, expires)"
+            " VALUES (?, ?, ?, ?)",
+            (token_hash, username, _fmt(now), _fmt(expires)),
+        )
+
+
+def admin_session_username(token_hash: str) -> str | None:
+    """Username for a live session, or None when it is missing or expired."""
+    row = _connect().execute(
+        "SELECT username FROM admin_sessions WHERE token_hash = ? AND expires > ?",
+        (token_hash, now_iso()),
+    ).fetchone()
+    return row["username"] if row else None
+
+
+def delete_admin_session(token_hash: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM admin_sessions WHERE token_hash = ?", (token_hash,))
+
+
+def purge_expired_admin_sessions() -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM admin_sessions WHERE expires <= ?", (now_iso(),)
+        ).rowcount
+
+
+def delete_all_admin_sessions() -> int:
+    """Revoke every dashboard session; returns how many rows were removed."""
+    with _connect() as conn:
+        return conn.execute("DELETE FROM admin_sessions").rowcount
+
+
+def update_admin_password(salt: str, password_hash: str) -> bool:
+    """Replace the stored account's password hash; False when none is stored."""
+    if admin_credentials() is None:
+        return False
+    with _connect() as conn:
+        conn.executemany(
+            "UPDATE app_settings SET value = ? WHERE key = ?",
+            [(salt, "admin_salt"), (password_hash, "admin_password_hash")],
+        )
+    return True
+
+
+def _drop_old_admin_actions(conn: sqlite3.Connection, keep: int) -> int:
+    """Delete every admin action outside the newest `keep` rows."""
+    return conn.execute(
+        "DELETE FROM admin_actions WHERE id NOT IN "
+        "(SELECT id FROM admin_actions ORDER BY id DESC LIMIT ?)",
+        (keep,),
+    ).rowcount
+
+
+def record_admin_action(actor: str, action: str, detail: str = "") -> None:
+    """Append one admin action and keep the table at its newest rows.
+
+    The cap is applied on every write, so the audit log stays bounded whether or
+    not the retention worker is running. Admin actions are rare (a few a day), so
+    the extra indexed delete costs nothing. Failing to log must not fail the
+    request.
+    """
+    try:
+        with _connect() as conn:
+            conn.execute(
+                "INSERT INTO admin_actions (ts, actor, action, detail) VALUES (?, ?, ?, ?)",
+                (now_iso(), _clip(actor) or "admin", action, _clip(detail)),
+            )
+            _drop_old_admin_actions(conn, ADMIN_ACTIONS_KEEP)
+    except sqlite3.Error:
+        log.exception("could not record admin action %s", action)
+
+
+def recent_admin_actions(limit: int = 5) -> list[dict[str, str]]:
+    """Newest admin actions first, for the dashboard's Server group."""
+    rows = _connect().execute(
+        "SELECT ts, actor, action, detail FROM admin_actions ORDER BY id DESC LIMIT ?",
+        (max(1, limit),),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def prune_admin_actions(keep: int = ADMIN_ACTIONS_KEEP) -> int:
+    """Drop all but the newest `keep` admin actions; returns how many went.
+
+    `record_admin_action` already applies the default cap on every write, so
+    this is for trimming a table that grew some other way (a restored backup, an
+    older database) or for applying a different cap.
+    """
+    if keep < 0:
+        raise ValueError("keep must be >= 0")
+    with _connect() as conn:
+        return _drop_old_admin_actions(conn, keep)
 
 
 def _fmt(dt: datetime) -> str:

@@ -7,4 +7,6 @@ venv/
 .coverage
 htmlcov/
 data/
+# Local compose environment, which may hold WEB_ADMIN_PASS.
+.env
 .freebuff/

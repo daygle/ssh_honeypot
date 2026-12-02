@@ -33,21 +33,47 @@ intentional:
 - The decoy SSH service never authenticates anyone and never opens a shell - all
   credentials are rejected and only recorded as evidence.
 - A fresh install requires first-run admin setup, after which the dashboard and
-  data exports are protected by HTTP Basic auth. Databases from before that
-  feature with no admin credentials configured remain unauthenticated (they
-  contain honeypot telemetry only). If you expose the dashboard publicly, put it
-  behind a reverse proxy with TLS and access control as described in the README.
+  data exports are protected by a sign-in page and a server-side session cookie.
+  Databases from before that feature with no admin credentials remain
+  unauthenticated (they contain honeypot telemetry only) until an account is
+  created through their one-time setup link. If you expose the dashboard
+  publicly, put it behind a reverse proxy with TLS and access control as
+  described in the README.
 - Recorded usernames and passwords are attacker guesses. Treat exports as
   sensitive data. Set `STORE_CREDENTIALS=0` to keep only usernames and
   connection metadata; credential details are then stored as `[redacted]`.
-- The dashboard throttles failed Basic-auth attempts per source IP and caches
-  successful headers briefly. `TRUSTED_PROXIES` must list your reverse proxy,
-  otherwise every request appears to come from the proxy address.
+- The dashboard throttles failed sign-ins and Basic-auth attempts per source IP
+  and caches successful Basic headers briefly. `TRUSTED_PROXIES` must list your
+  reverse proxy, otherwise every request appears to come from the proxy address.
+- Session cookies hold a random token; only its SHA-256 hash is stored in SQLite.
+  Sessions expire after `SESSION_TTL_HOURS` (12 by default), signing out deletes
+  the row, and the cookie is HttpOnly with `SameSite=Lax` (plus `Secure` when the
+  request arrives over HTTPS). Changing the admin password requires the current
+  password, stores a new salted PBKDF2 hash and revokes every session, and
+  "Sign out everywhere" deletes every session row, so both end a stolen cookie.
+  An install that signs in with `WEB_ADMIN_USER`/`WEB_ADMIN_PASS` has no stored
+  account to rotate; those credentials must be changed in the environment.
+- Dashboard actions that change or delete data - retention window changes,
+  "Purge now", "Delete All Records", password changes and "Sign out everywhere" -
+  are appended to the `admin_actions` table with the acting username. The newest
+  five are shown in the settings drawer's Server group so missing events can be
+  attributed to an admin or to the background retention check. The table is
+  capped at its newest 500 rows on every write, and again by the background
+  check, so the audit trail cannot fill the database even with event retention
+  switched off.
 - `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
   counts only, never event rows. Restrict them at the proxy if needed.
-- The one-time setup token is written to `DATA_DIR/setup_token` with mode 0600,
-  expires after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or
-  included in redirects. Read it from the file to open the setup form.
+- First-run setup is open without a token only to loopback, private and
+  link-local client addresses (resolved through `TRUSTED_PROXIES` when set), so
+  the first visitor from the internet cannot claim the account; set
+  `SETUP_TRUST_LOCAL_NETWORK=0` to require the token from every address. A
+  request that carries `X-Forwarded-For` from a peer outside `TRUSTED_PROXIES`
+  is treated as an unknown origin and never as local, so a reverse proxy that is
+  not listed cannot expose the setup form. The
+  token itself is written to `DATA_DIR/setup_token` with mode 0600, expires
+  after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or included in
+  redirects. It is issued whenever the install has no dashboard account,
+  including databases upgraded from before the setup feature.
 - `maintenance.py blocklist` (and `/ssh-blocklist.txt?min_events=...`) parse
   addresses with Python's `ipaddress` and emit only globally routable IPv4, so
   attacker-influenced rows can neither inject firewall syntax nor cause private

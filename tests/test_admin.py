@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db
+from app import config, db, web
 from app.web import app
 
 
@@ -31,6 +31,37 @@ def admin_client():
     try:
         with TestClient(app) as c:
             yield c, admin_user, admin_pass
+    finally:
+        config.WEB_ADMIN_USER = real_user
+        config.WEB_ADMIN_PASS = real_pass
+
+
+@pytest.fixture()
+def stored_admin_client(fresh_setup):
+    """A server whose admin account lives in the database, like a real install."""
+    real_user, real_pass = config.WEB_ADMIN_USER, config.WEB_ADMIN_PASS
+    config.WEB_ADMIN_USER = ""
+    config.WEB_ADMIN_PASS = ""
+    try:
+        with TestClient(app) as c:
+            created = c.post(
+                "/setup",
+                data={
+                    "setup_key": "test-setup-key",
+                    "username": "owner",
+                    "password": "stored-password-123",
+                    "password_confirm": "stored-password-123",
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+            signed_in = c.post(
+                "/login",
+                data={"username": "owner", "password": "stored-password-123"},
+                follow_redirects=False,
+            )
+            assert signed_in.status_code == 303
+            yield c
     finally:
         config.WEB_ADMIN_USER = real_user
         config.WEB_ADMIN_PASS = real_pass
@@ -67,7 +98,12 @@ class TestFirstRunAdminSetup:
             assert setup.status_code == 303
             # The token is delivered out of band, never in the redirect.
             assert setup.headers["location"] == "/setup"
-            assert c.get("/setup").status_code == 404
+            no_link = c.get("/setup")
+            assert no_link.status_code == 404
+            assert no_link.headers["cache-control"] == "no-store"
+            assert "docker compose exec daygle-ssh-honeypot cat" in no_link.text
+            assert "/setup?key=" in no_link.text
+            assert 'href="/login"' in no_link.text
             page = c.get("/setup?key=test-setup-key")
             assert page.status_code == 200
             assert page.headers["cache-control"] == "no-store"
@@ -105,7 +141,8 @@ class TestFirstRunAdminSetup:
             assert stored["password_hash"] != password
             assert password not in str(stored)
 
-            assert c.get("/", follow_redirects=False).status_code == 401
+            assert c.get("/", follow_redirects=False).status_code == 303
+            assert c.get("/", follow_redirects=False).headers["location"].startswith("/login")
             assert c.get("/api/stats").status_code == 401
             assert c.get("/api/stats", auth=("owner", password)).status_code == 200
             assert c.get("/", auth=("owner", password)).status_code == 200
@@ -147,17 +184,121 @@ class TestFirstRunAdminSetup:
             assert db.admin_setup_required()
 
 
+class TestSetupNetworkExposure:
+    def test_private_client_creates_the_account_without_a_token(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        password = "a-long-private-network-password"
+        with TestClient(app, client=("192.168.1.40", 50000)) as c:
+            assert c.get("/", follow_redirects=False).status_code == 303
+            form = c.get("/setup")
+            assert form.status_code == 200
+            assert 'action="/setup"' in form.text
+            created = c.post(
+                "/setup",
+                data={
+                    "username": "owner",
+                    "password": password,
+                    "password_confirm": password,
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+        stored = db.admin_credentials()
+        assert stored["username"] == "owner"
+        assert stored["password_hash"] != password
+        assert db.setup_token() is None
+        assert not db.setup_token_path().exists()
+
+    def test_public_client_still_needs_the_token(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        with TestClient(app, client=("93.184.216.34", 50000)) as c:
+            assert c.get("/setup").status_code == 404
+            blocked = c.post(
+                "/setup",
+                data={
+                    "username": "attacker",
+                    "password": "an-attacker-password",
+                    "password_confirm": "an-attacker-password",
+                },
+            )
+            assert blocked.status_code == 404
+        assert db.admin_credentials() is None
+
+    def test_forwarded_request_from_an_unlisted_proxy_is_not_local(
+        self, fresh_setup, monkeypatch
+    ):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        monkeypatch.setattr(config, "TRUSTED_PROXIES", ())
+        forwarded = {"X-Forwarded-For": "192.168.1.40"}
+        # The peer is private, but the header shows the request was proxied by
+        # an address we do not trust, so the form must not open.
+        with TestClient(app, client=("192.168.1.40", 50000)) as c:
+            assert c.get("/setup", headers=forwarded).status_code == 404
+            blocked = c.post(
+                "/setup",
+                data={
+                    "username": "attacker",
+                    "password": "an-attacker-password",
+                    "password_confirm": "an-attacker-password",
+                },
+                headers=forwarded,
+            )
+            assert blocked.status_code == 404
+        assert db.admin_credentials() is None
+
+    def test_listed_proxy_resolves_the_forwarded_client(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        monkeypatch.setattr(config, "TRUSTED_PROXIES", ("10.1.2.3",))
+        with TestClient(app, client=("10.1.2.3", 50000)) as c:
+            remote = c.get("/setup", headers={"X-Forwarded-For": "93.184.216.34"})
+            assert remote.status_code == 404
+            local = c.get("/setup", headers={"X-Forwarded-For": "192.168.1.9"})
+            assert local.status_code == 200
+
+    def test_the_server_does_not_resolve_forwarded_headers_by_itself(self, monkeypatch):
+        # uvicorn's default proxy handling trusts X-Forwarded-For from loopback
+        # and rewrites request.client before the app runs, which would bypass
+        # TRUSTED_PROXIES. The app resolves the header itself, so it stays off.
+        import runpy
+
+        import uvicorn
+
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: seen.update(kwargs))
+        monkeypatch.setattr(db, "shutdown_writer", lambda: None)
+        runpy.run_module("app", run_name="__main__")
+        assert seen.get("proxy_headers") is False
+
+    def test_local_setup_can_be_switched_off(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", False)
+        with TestClient(app, client=("10.0.0.5", 50000)) as c:
+            assert c.get("/setup").status_code == 404
+
+
 class TestAdminAuthGate:
-    def test_dashboard_prompts_for_login_and_protects_data_routes(self, admin_client):
+    def test_dashboard_redirects_to_sign_in_and_protects_data_routes(self, admin_client):
         c, user, password = admin_client
-        page = c.get("/")
-        assert page.status_code == 401
-        assert page.headers["www-authenticate"].startswith("Basic realm=")
-        assert "Authentication required" in page.text
+        page = c.get("/", follow_redirects=False)
+        assert page.status_code == 303
+        assert page.headers["location"].startswith("/login")
+
+        login = c.get("/login")
+        assert login.status_code == 200
+        assert 'action="/login"' in login.text
+        assert 'name="username"' in login.text
+        assert 'name="password"' in login.text
+        assert "no dashboard account yet" not in login.text.lower()
+
         assert c.get("/api/stats").status_code == 401
         assert c.get("/api/ips").status_code == 401
-        assert c.get("/ssh-blocklist.txt").status_code == 401
-        assert c.get("/export.csv").status_code == 401
+        assert c.get("/ssh-blocklist.txt", follow_redirects=False).status_code == 303
+        assert c.get("/export.csv", follow_redirects=False).status_code == 303
         assert c.request("DELETE", "/api/events/all").status_code == 401
 
         authenticated = c.get("/", headers=_basic_auth(user, password))
@@ -211,6 +352,190 @@ class TestAdminAuthGate:
         finally:
             config.WEB_ADMIN_USER = ""
             config.WEB_ADMIN_PASS = ""
+
+
+class TestLoginSessions:
+    def test_sign_in_sets_a_session_cookie_and_sign_out_ends_it(self, admin_client):
+        c, user, password = admin_client
+        signed_in = c.post(
+            "/login",
+            data={"username": user, "password": password},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
+        assert signed_in.headers["location"] == "/"
+        cookie = signed_in.headers["set-cookie"]
+        assert cookie.startswith(web.SESSION_COOKIE_NAME + "=")
+        assert "HttpOnly" in cookie
+        assert "samesite=lax" in cookie.lower()
+
+        dashboard = c.get("/")
+        assert dashboard.status_code == 200
+        assert "Sign out" in dashboard.text
+        assert c.get("/api/stats").status_code == 200
+
+        signed_out = c.post("/logout", follow_redirects=False)
+        assert signed_out.status_code == 303
+        assert signed_out.headers["location"] == "/login"
+        assert c.get("/", follow_redirects=False).status_code == 303
+        assert c.get("/api/stats").status_code == 401
+
+    def test_wrong_password_is_rejected_without_a_session(self, admin_client):
+        c, *_ = admin_client
+        res = c.post(
+            "/login",
+            data={"username": "admin", "password": "wrong"},
+            follow_redirects=False,
+        )
+        assert res.status_code == 401
+        assert "not correct" in res.text
+        assert "set-cookie" not in res.headers
+        assert c.get("/", follow_redirects=False).status_code == 303
+
+    def test_next_path_cannot_leave_the_site(self, admin_client):
+        c, user, password = admin_client
+        evil = c.post(
+            "/login",
+            data={"username": user, "password": password, "next": "//evil.example/x"},
+            follow_redirects=False,
+        )
+        assert evil.headers["location"] == "/"
+        local = c.post(
+            "/login",
+            data={"username": user, "password": password, "next": "/activity?x=1"},
+            follow_redirects=False,
+        )
+        assert local.headers["location"] == "/activity?x=1"
+
+    def test_expired_session_is_rejected(self, admin_client):
+        c, user, password = admin_client
+        assert c.post(
+            "/login",
+            data={"username": user, "password": password},
+            follow_redirects=False,
+        ).status_code == 303
+        with db._connect() as conn:
+            conn.execute("UPDATE admin_sessions SET expires = '2020-01-01T00:00:00Z'")
+        assert c.get("/", follow_redirects=False).status_code == 303
+        assert c.get("/api/stats").status_code == 401
+
+    def test_cross_site_requests_cannot_use_a_session(self, admin_client):
+        c, user, password = admin_client
+        assert c.post(
+            "/login",
+            data={"username": user, "password": password},
+            follow_redirects=False,
+        ).status_code == 303
+        assert c.get("/", follow_redirects=False).status_code == 200
+
+        # Another site cannot end the session or drive an admin endpoint.
+        cross_site = {"Sec-Fetch-Site": "cross-site"}
+        assert c.post("/logout", headers=cross_site, follow_redirects=False).status_code == 403
+        assert c.get("/", follow_redirects=False).status_code == 200
+        purge = c.request("DELETE", "/api/events/all", headers=cross_site)
+        assert purge.status_code == 401
+
+        # The same requests from this site still work.
+        same_origin = {"Sec-Fetch-Site": "same-origin"}
+        assert c.request("DELETE", "/api/events/all", headers=same_origin).status_code == 200
+
+    def test_cross_site_sign_in_is_refused(self, admin_client):
+        c, user, password = admin_client
+        res = c.post(
+            "/login",
+            data={"username": user, "password": password},
+            headers={"Sec-Fetch-Site": "cross-site"},
+            follow_redirects=False,
+        )
+        assert res.status_code == 403
+        assert "set-cookie" not in res.headers
+        assert c.get("/", follow_redirects=False).status_code == 303
+
+    def test_malformed_stored_salt_is_rejected_without_a_server_error(self, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        with db._connect() as conn:
+            conn.executemany(
+                "INSERT INTO app_settings (key, value) VALUES (?, ?)",
+                [
+                    ("admin_username", "owner"),
+                    ("admin_salt", "not-hex"),
+                    ("admin_password_hash", "0" * 64),
+                ],
+            )
+        with TestClient(app) as c:
+            res = c.post(
+                "/login",
+                data={"username": "owner", "password": "whatever-it-is"},
+                follow_redirects=False,
+            )
+            assert res.status_code == 401
+            assert c.get("/", follow_redirects=False).status_code == 303
+
+    def test_sign_in_requires_a_configured_account(self):
+        config.WEB_ADMIN_USER = ""
+        config.WEB_ADMIN_PASS = ""
+        try:
+            with TestClient(app) as c:
+                page = c.get("/login")
+                assert page.status_code == 200
+                assert "no dashboard account yet" in page.text.lower()
+                blocked = c.post("/login", data={"username": "x", "password": "y"})
+                assert blocked.status_code == 409
+                assert "No dashboard account exists yet" in blocked.text
+        finally:
+            config.WEB_ADMIN_USER = ""
+            config.WEB_ADMIN_PASS = ""
+
+
+class TestExistingInstallSetup:
+    def test_database_without_an_account_gets_a_setup_link(self, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        with db._connect() as conn:
+            conn.execute("DELETE FROM app_settings")
+            conn.execute("INSERT INTO app_settings (key, value) VALUES ('admin_setup', 'complete')")
+        db.init_db()
+
+        token = db.setup_token()
+        assert token
+        assert db.setup_token_path().read_text(encoding="utf-8").strip() == token
+        assert db.validate_setup_token(token)
+        # The upgraded install is not pushed back through first-run setup.
+        assert not db.admin_setup_required()
+
+        password = "a-long-existing-install-password"
+        with TestClient(app) as c:
+            assert c.get("/", follow_redirects=False).status_code == 200
+
+            form = c.get("/setup", params={"key": token})
+            assert form.status_code == 200
+            assert "Create admin account" in form.text
+
+            created = c.post(
+                "/setup",
+                data={
+                    "username": "owner",
+                    "password": password,
+                    "password_confirm": password,
+                    "setup_key": token,
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+            assert db.admin_credentials()["username"] == "owner"
+
+            # The dashboard now requires signing in, and the new account works.
+            assert c.get("/", follow_redirects=False).status_code == 303
+            assert c.post(
+                "/login",
+                data={"username": "owner", "password": password},
+                follow_redirects=False,
+            ).status_code == 303
+            assert c.get("/").status_code == 200
+
+        assert db.setup_token() is None
+        assert not db.setup_token_path().exists()
 
 
 class TestAdminDeleteEvent:
@@ -373,6 +698,140 @@ class TestRetentionCount:
         older = db.count_events_older_than(1)
         # The seed has one row dated 2020-01-01, which is older than 1h.
         assert older >= 1
+
+
+class TestRetentionPreview:
+    def test_counts_events_for_an_unsaved_window(self, admin_client, seed_two_ips):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        active = c.get("/api/retention", headers=auth).json()
+
+        preview = c.get("/api/retention", headers=auth, params={"days": 1}).json()
+        # The seed keeps one 2020 event, so a one-day window would purge it.
+        assert preview["older_than"] >= 1
+        assert preview["days"] == 1
+        # Previewing reads only: it must not save the window it counted for.
+        assert preview["retention_days"] == active["retention_days"] == db.retention_days()
+
+        wide = c.get("/api/retention", headers=auth, params={"days": 9999}).json()
+        assert wide["older_than"] == 0
+
+    def test_rejects_out_of_range_preview_days(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        for bad in (10000, -1):
+            res = c.get("/api/retention", headers=auth, params={"days": bad})
+            assert res.status_code == 400
+            assert res.json()["detail"] == "days must be between 0 and 9999"
+
+
+class TestPasswordChange:
+    def test_wrong_current_password_is_rejected(self, stored_admin_client):
+        c = stored_admin_client
+        res = c.post(
+            "/api/admin/password",
+            json={"current_password": "not-the-password", "new_password": "another-long-password"},
+        )
+        assert res.status_code == 403
+        assert res.json()["detail"] == "current password is not correct"
+        # A failed attempt leaves the account and the session alone.
+        assert c.get("/api/stats").status_code == 200
+
+    def test_changes_the_password_and_revokes_sessions(self, stored_admin_client):
+        c = stored_admin_client
+        db.create_admin_session("second-session-hash", "owner", config.SESSION_TTL_HOURS)
+
+        res = c.post(
+            "/api/admin/password",
+            json={"current_password": "stored-password-123", "new_password": "brand-new-password-456"},
+        )
+        assert res.status_code == 200
+        payload = res.json()
+        assert payload["changed"] is True
+        assert payload["sessions_revoked"] >= 2
+        # The response ends this session, and the other one died with the change.
+        assert "set-cookie" in res.headers
+        assert db.admin_session_username("second-session-hash") is None
+        assert c.get("/api/stats").status_code == 401
+
+        # Only the new password signs in now.
+        assert c.post(
+            "/login", data={"username": "owner", "password": "stored-password-123"}
+        ).status_code == 401
+        assert c.post(
+            "/login",
+            data={"username": "owner", "password": "brand-new-password-456"},
+            follow_redirects=False,
+        ).status_code == 303
+        assert db.recent_admin_actions(1)[0]["action"] == "password_changed"
+
+    def test_rejects_a_short_new_password(self, stored_admin_client):
+        c = stored_admin_client
+        res = c.post(
+            "/api/admin/password",
+            json={"current_password": "stored-password-123", "new_password": "short"},
+        )
+        assert res.status_code == 400
+        assert "at least 12" in res.json()["detail"]
+
+    def test_requires_json_and_both_fields(self, stored_admin_client):
+        c = stored_admin_client
+        assert c.post("/api/admin/password", json={"current_password": "x"}).status_code == 400
+        assert c.post(
+            "/api/admin/password",
+            headers={"content-type": "text/plain"},
+            content=b"{}",
+        ).status_code == 415
+
+    def test_env_credentials_install_reports_where_to_change_it(self, admin_client):
+        c, user, pass_ = admin_client
+        res = c.post(
+            "/api/admin/password",
+            headers=_basic_auth(user, pass_),
+            json={"current_password": "x", "new_password": "y" * 12},
+        )
+        assert res.status_code == 409
+        assert "WEB_ADMIN_PASS" in res.json()["detail"]
+
+
+class TestSignOutEverywhere:
+    def test_revokes_every_session_including_this_one(self, admin_client):
+        c, user, password = admin_client
+        assert c.post(
+            "/login", data={"username": user, "password": password}, follow_redirects=False
+        ).status_code == 303
+        db.create_admin_session("another-session-hash", user, config.SESSION_TTL_HOURS)
+
+        res = c.post("/api/admin/sign-out-all")
+        assert res.status_code == 200
+        assert res.json()["revoked"] >= 2
+        assert "set-cookie" in res.headers
+        assert db.admin_session_username("another-session-hash") is None
+        assert c.get("/api/stats").status_code == 401
+        assert db.recent_admin_actions(1)[0]["action"] == "signed_out_all"
+
+
+class TestAdminAuditTrail:
+    def test_retention_purge_and_delete_all_are_recorded(self, admin_client, seed_two_ips):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        c.request("PUT", "/api/retention", headers=auth, json={"retention_days": 5})
+        c.request("DELETE", "/api/events", headers=auth, params={"older_than_hours": 24})
+        c.request("DELETE", "/api/events/all", headers=auth)
+
+        actions = [row["action"] for row in db.recent_admin_actions(5)]
+        assert actions[:3] == ["deleted_all_events", "purged_events", "retention_changed"]
+        assert db.recent_admin_actions(1)[0]["actor"] == user
+
+    def test_dashboard_shows_server_facts_and_recent_actions(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        c.request("PUT", "/api/retention", headers=auth, json={"retention_days": 5})
+        html = c.get("/", headers=auth).text
+        for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
+            assert label in html
+        assert "recent admin actions" in html.lower()
+        assert "retention_changed" in html
 
 
 class TestDashboardAfterDeletion:

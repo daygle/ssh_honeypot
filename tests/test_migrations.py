@@ -85,15 +85,19 @@ def test_pending_migrations_run_in_order(tmp_path, monkeypatch):
     def _add_marker(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE TABLE migration_marker (id INTEGER)")
 
-    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
+    # Relative to the shipped schema, so adding a migration does not rewrite this.
+    next_version = db.SCHEMA_VERSION + 1
+    monkeypatch.setattr(db, "SCHEMA_VERSION", next_version)
     monkeypatch.setattr(
-        db, "MIGRATIONS", (*db.MIGRATIONS, (2, "add a marker table", _add_marker))
+        db,
+        "MIGRATIONS",
+        (*db.MIGRATIONS, (next_version, "add a marker table", _add_marker)),
     )
 
     with _database(tmp_path / "upgrade.db", tmp_path, monkeypatch):
         db.init_db()
 
-        assert db.schema_version() == 2
+        assert db.schema_version() == next_version
         assert "migration_marker" in _tables()
 
 
@@ -102,16 +106,19 @@ def test_failed_migration_rolls_back_and_keeps_previous_version(tmp_path, monkey
         conn.execute("CREATE TABLE half_applied (id INTEGER)")
         raise RuntimeError("migration exploded")
 
-    monkeypatch.setattr(db, "SCHEMA_VERSION", 2)
-    monkeypatch.setattr(db, "MIGRATIONS", (*db.MIGRATIONS, (2, "fails midway", _boom)))
+    next_version = db.SCHEMA_VERSION + 1
+    monkeypatch.setattr(db, "SCHEMA_VERSION", next_version)
+    monkeypatch.setattr(
+        db, "MIGRATIONS", (*db.MIGRATIONS, (next_version, "fails midway", _boom))
+    )
 
     with _database(tmp_path / "broken.db", tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="migration exploded"):
             db.init_db()
 
-        # The baseline migration had already committed; the failing step and its
-        # version bump rolled back together.
-        assert db.schema_version() == 1
+        # The migrations before it had already committed; the failing step and
+        # its version bump rolled back together.
+        assert db.schema_version() == next_version - 1
         assert "half_applied" not in _tables()
 
 

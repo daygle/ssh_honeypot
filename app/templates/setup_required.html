@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setup link required · Daygle SSH Honeypot</title>
+<style>
+  :root { color-scheme: dark; --bg: #070b12; --panel: #101b2b; --line: #24354b; --text: #e6eef8; --muted: #9aabc0; --sky: #4cc2ff; --emerald: #2fd693; }
+  * { box-sizing: border-box; }
+  body { min-height: 100vh; margin: 0; display: grid; place-items: center; padding: 1.25rem; color: var(--text); background: radial-gradient(800px 500px at 85% 0%, #102339, transparent 65%), var(--bg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { width: min(100%, 560px); padding: clamp(1.5rem, 6vw, 2.5rem); background: linear-gradient(160deg, #122035, var(--panel)); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 24px 80px #0007; }
+  .eyebrow { color: var(--sky); font-size: .76rem; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
+  h1 { margin: .8rem 0 .5rem; font-size: clamp(1.7rem, 6vw, 2.15rem); line-height: 1.1; letter-spacing: -.035em; }
+  p { color: var(--muted); margin: 0 0 1.25rem; }
+  ol { margin: 0 0 1.25rem; padding-left: 1.3rem; color: var(--muted); }
+  li { margin-bottom: .9rem; }
+  code { padding: .1rem .3rem; color: var(--text); background: #080f1a; border-radius: 5px; font: .85rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+  code.cmd { display: inline-block; max-width: 100%; padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 7px; }
+  a { color: var(--sky); }
+  .notice { margin: 0; padding: .95rem 1rem; color: var(--muted); background: #4cc2ff10; border: 1px solid #4cc2ff40; border-radius: 9px; font-size: .88rem; }
+  .notice p { margin: 0 0 .7rem; }
+  .notice p:last-of-type { margin-bottom: 1.5rem; }
+  .notice code.cmd { display: block; margin-top: -.9rem; }
+</style>
+</head>
+<body>
+<main>
+  <span class="eyebrow">Daygle · First run</span>
+  <h1>Setup link required</h1>
+  <p>
+    This install has no dashboard account yet. Creating one needs the one-time
+    token kept on the server, so someone who merely reaches this page cannot
+    claim the account.
+  </p>
+  <p>
+    From the server itself, or from any machine on the same private network,
+    setup is open at <code>/setup</code> with no token. Use the token below when
+    you reach the dashboard from a public address.
+  </p>
+  <ol>
+    <li>Read the token from the data directory:<br>
+      <code class="cmd">docker compose exec daygle-ssh-honeypot cat {{ token_path }}</code></li>
+    <li>Open this address in the browser:<br>
+      <code class="cmd">/setup?key=&lt;token&gt;</code></li>
+  </ol>
+  <div class="notice">
+    <p>The token expires after {{ ttl_minutes }} minutes; restarting the app issues a new one.
+      No token file means an account already exists — <a href="/login">sign in</a>.</p>
+    <p>Set <code>WEB_ADMIN_USER</code> and <code>WEB_ADMIN_PASS</code> instead? Recreate the container so it picks them up, since a restart keeps the old environment:</p>
+    <code class="cmd">docker compose up -d</code>
+  </div>
+</main>
+</body>
+</html>

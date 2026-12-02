@@ -99,8 +99,8 @@ docker compose build && docker compose up -d
 
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
-3. On the first run, read the one-time setup token from the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`) and open `http://your-server:8080/setup?key=<token>` from a trusted network. The file is mode 0600 and the token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default); restart the app to issue a fresh one. Create the admin account there before using the dashboard. Use HTTPS if accessing the setup page remotely.
-4. After setup, sign in at `http://your-server:8080`; for the IP list use `http://your-server:8080/ssh-blocklist.txt`.
+3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and a restart issues a fresh one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the settings drawer to end the session. For the IP list use `http://your-server:8080/ssh-blocklist.txt`.
 
 ## Development
 
@@ -131,15 +131,17 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `DATA_DIR` | `/data` in Docker, `./data` otherwise | Where SQLite + host key are stored |
 | `DB_PATH` | `$DATA_DIR/honeypot.db` | SQLite database file |
 | `HOST_KEY_PATH` | `$DATA_DIR/host_key` | Decoy SSH host key (generated on first start) |
-| `WEB_ADMIN_USER` | unset | Enables dashboard login and authenticated record deletion/purge |
-| `WEB_ADMIN_PASS` | unset | Password for the dashboard account; use a long, unique password |
+| `WEB_ADMIN_USER` | unset | Optional fallback account that skips first-run setup; also accepted for API Basic auth |
+| `WEB_ADMIN_PASS` | unset | Password for that fallback account; use a long, unique password |
 | `DATE_FORMAT` | `%Y-%m-%d %H:%M:%S %Z` | Default date/time display format |
 | `RELATIVE_FORMAT` | `compact` | Default relative-time style: `compact` or `verbose` |
 | `SETUP_TOKEN_TTL_MINUTES` | `1440` | How long the one-time setup link stays valid |
+| `SETUP_TRUST_LOCAL_NETWORK` | `1` | Allow first-run setup without a token from loopback/private addresses; set `0` to always require the token |
 | `STORE_CREDENTIALS` | `1` | Set `0` to store `[redacted]` instead of captured passwords/public-key fingerprints |
 | `AUTH_FAILURE_LIMIT` | `10` | Failed dashboard logins per source IP before `429` |
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
 | `AUTH_CACHE_SECONDS` | `60` | Cache lifetime for successful Basic-auth headers |
+| `SESSION_TTL_HOURS` | `12` | How long a dashboard sign-in lasts before the session expires |
 | `RETENTION_AUTO_PURGE` | `1` | Enforce the retention window and disk guard in the background (upgraded databases default to a 0-day window until configured) |
 | `RETENTION_CHECK_MINUTES` | `60` | Background retention interval |
 | `DB_MAX_MB` | `1024` | Delete oldest events above this database size (0 disables) |
@@ -153,25 +155,31 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `BLOCKLIST_MIN_EVENTS` | `5` | Events required inside the window before an address is listed by the firewall feed |
 | `BLOCKLIST_WINDOW_HOURS` | `24` | Window for that count (0 = all recorded history) |
 | `BLOCKLIST_MAX_IPS` | `10000` | Maximum addresses emitted by one blocklist run |
-| `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For` |
+| `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For`; required for first-run setup to trust the real client address |
 
-On a fresh install, open the first-run setup link printed in the app logs and
-create the admin username and password in its one-time setup form. Passwords
-are stored as salted PBKDF2 hashes. Keep the initial setup link private and use
-HTTPS or a trusted private network while creating the account. Databases from
-before this setup feature keep their current access settings. For Docker
-Compose, you can alternatively provide `WEB_ADMIN_USER` and `WEB_ADMIN_PASS`
-in the environment before `docker compose up -d`; configured credentials skip setup.
+On a fresh install, open `/setup` from the server or a private-network machine
+and create the admin username and password there; no token is needed from those
+addresses, and the form stores a salted PBKDF2 hash. From a public address the
+same form needs the one-time token in `DATA_DIR/setup_token`; keep that link
+private and use HTTPS while creating the account. Databases from before this
+setup feature keep their current access settings and are also handed a one-time
+setup token, so an account can be created whenever you are ready. For
+Docker Compose, you can alternatively provide `WEB_ADMIN_USER` and
+`WEB_ADMIN_PASS` in the environment before `docker compose up -d`; configured
+credentials skip setup.
 
-After setup, the dashboard, stats, IP feed, and CSV export require the same
-HTTP Basic login; the browser prompts for the configured credentials.
+After setup, the dashboard, stats, IP feed, and CSV export require signing in
+at `/login` with that account. The browser holds an HttpOnly session cookie
+(SameSite=Lax, `Secure` when served over HTTPS) that expires after
+`SESSION_TTL_HOURS`; **Sign out** in the top bar deletes the server-side
+session. API clients can keep using HTTP Basic auth with the same credentials.
 Individual events, all events for an IP, and the complete event history can
 then be deleted from the dashboard. The retention window — how many days to keep
 events before they become purge candidates — is configured in the dashboard
-settings panel (the gear button in the top bar) and is persisted in the SQLite
+settings drawer (**Settings** in the nav, or the gear button on narrow screens) and is persisted in the SQLite
 database, so it survives restarts and applies to all admins. By default a fresh
 install keeps events for 30 days and enforces that window in the background
-every hour (`RETENTION_AUTO_PURGE=1`); set the window to 0 to disable age-based
+every hour (`RETENTION_AUTO_PURGE=1`); tick **Keep every event** to disable age-based
 purging and keep every event. Databases upgraded from an earlier version start
 with automatic retention off (window 0) so an upgrade never deletes existing
 history; set a window in the dashboard settings to opt in. While a window is
@@ -184,6 +192,42 @@ saved in that browser's local storage and apply to dashboard displays only;
 stored timestamps and CSV exports remain UTC.
 
 Captured usernames and banners are capped at 512 characters, and CSV exports prefix cells that would be evaluated as spreadsheet formulas with `'`.
+
+### Dashboard settings
+
+**Settings** in the top navigation opens the settings drawer; on screens under
+720px the navigation is hidden and the gear button is the entry point.
+`/#settings` opens the drawer directly, so it can be bookmarked or linked, and
+closing it drops the hash again. While it is open the page behind it is marked
+`inert`, so keyboard and screen-reader focus stay inside the drawer.
+
+![Settings drawer](docs/settings-drawer.png)
+
+- **Appearance** - date/time format, time zone and relative-time style. These are
+  stored in this browser's local storage, so every device keeps its own.
+- **Data** - the retention window. Type a number of days, or tick **Keep every
+  event** to store the 0 that turns age-based purging off. Saving a *shorter*
+  window asks for confirmation and reports how many events would become purge
+  candidates, because the background check - not the save - does the deletion.
+  **Purge now** deletes immediately and reports how many rows went.
+- **Server** - read-only facts about the deployment: honeypot port, database
+  path, Python version and uptime, whether first-run setup trusts the local
+  network, whether a setup token is on disk, how many `TRUSTED_PROXIES` are
+  configured, whether auto-purge runs, and the newest admin actions.
+- **Session** - who is signed in, **Change password**, **Sign out everywhere**
+  and **Sign out**. Changing the password asks for the current one, stores a new
+  salted PBKDF2 hash and revokes every session, so a copied cookie stops working
+  as soon as the password rotates. Installs that use `WEB_ADMIN_USER` and
+  `WEB_ADMIN_PASS` are told to change those instead, since there is no stored
+  account to rotate.
+
+Retention changes, purges, "Delete All Records", password changes and
+"Sign out everywhere" are appended to the `admin_actions` table with the acting
+username and a short detail. The newest five are listed in the Server group, so
+events that disappear during a retention window can be attributed afterwards.
+The table keeps its newest 500 rows: the cap is applied on every write (and
+repeated by the hourly background check), so the audit trail cannot grow
+without bound whether or not event retention is switched off.
 
 ### Credential storage
 
@@ -264,6 +308,18 @@ auth throttling and request logs see the real client address from
 base compose file still publishes `8080`, so firewall it or remove that mapping
 when using the proxy.
 
+**Always list your proxy in `TRUSTED_PROXIES`.** First-run setup trusts loopback
+and private-network clients so a new install needs no token, and it decides that
+from the client address. A proxy that forwards to the dashboard over loopback or
+a private address also sends `X-Forwarded-For`; a forwarded request from a peer
+that is not in `TRUSTED_PROXIES` is treated as an unknown origin, so `/setup`
+falls back to requiring the one-time token instead of trusting the proxy's
+address. Listing the proxy's address or network makes the real client address
+count: a public visitor needs the token, a private one does not. The dashboard
+resolves `X-Forwarded-For` itself and starts uvicorn with its own proxy-header
+handling off, so the header never sets the client address unless the peer is
+listed in `TRUSTED_PROXIES`.
+
 ### Maintenance CLI
 
 Run maintenance without the web server:
@@ -273,9 +329,17 @@ python -m app.maintenance stats
 python -m app.maintenance backup --keep 7
 python -m app.maintenance vacuum
 python -m app.maintenance purge --days 30 --yes
+python -m app.maintenance prune
 python -m app.maintenance restore --input /data/backups/honeypot.db --yes
 python -m app.maintenance blocklist --min-events 5 --window-hours 24
 ```
+
+`prune` caps the `admin_actions` audit log at its newest 500 rows (`--keep`
+overrides that). Nothing needs to be scheduled for this: the table is capped on
+every write, and the hourly retention check repeats the cap, whatever
+`RETENTION_AUTO_PURGE` is set to. `prune` is there for trimming a table that
+grew some other way - a restored backup, or a database from an older version -
+and prints `{"keep": 500, "pruned": N}` so you can see what went.
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
 Backups use SQLite's online backup API and are safe while the app runs.

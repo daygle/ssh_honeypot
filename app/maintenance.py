@@ -8,6 +8,7 @@ Run these while the dashboard is stopped (or during a quiet window)::
     python -m app.maintenance stats
     python -m app.maintenance vacuum
     python -m app.maintenance purge --days 30 --yes
+    python -m app.maintenance prune
     python -m app.maintenance restore --input /data/backups/honeypot.db --yes
     python -m app.maintenance blocklist --min-events 5 --window-hours 24
 
@@ -132,6 +133,21 @@ def _cmd_purge(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_prune(args: argparse.Namespace) -> int:
+    """Cap the admin audit log, which the retention worker also does hourly.
+
+    Installs that run with RETENTION_AUTO_PURGE=0 have no retention worker, so
+    this command is what keeps `admin_actions` bounded when scheduled.
+    """
+    if args.keep < 0:
+        print("--keep must be >= 0", file=sys.stderr)
+        return 2
+    db.init_db()
+    pruned = db.prune_admin_actions(args.keep)
+    print(json.dumps({"keep": args.keep, "pruned": pruned}))
+    return 0
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     db.init_db()
     summary = db.get_summary(recent_limit=0)
@@ -156,7 +172,7 @@ def _cmd_stats(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m app.maintenance",
-        description="Backup, restore, vacuum or purge the honeypot database.",
+        description="Backup, restore, vacuum, purge or prune the honeypot database.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -206,6 +222,17 @@ def main(argv: list[str] | None = None) -> int:
     purge.add_argument("--days", type=int, required=True)
     purge.add_argument("--yes", action="store_true", help="confirm the deletion")
     purge.set_defaults(handler=_cmd_purge)
+
+    prune = sub.add_parser(
+        "prune", help="cap the admin audit log to its newest rows"
+    )
+    prune.add_argument(
+        "--keep",
+        type=int,
+        default=db.ADMIN_ACTIONS_KEEP,
+        help=f"admin actions to keep (default: {db.ADMIN_ACTIONS_KEEP})",
+    )
+    prune.set_defaults(handler=_cmd_prune)
 
     stats = sub.add_parser("stats", help="print database size and event counts")
     stats.set_defaults(handler=_cmd_stats)

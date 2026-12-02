@@ -9,6 +9,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import platform
 import secrets
 import threading
 import time
@@ -18,7 +19,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import (
@@ -34,6 +35,9 @@ from . import blocklist as blocklist_feed
 from . import config, db, honeypot, metrics
 
 log = logging.getLogger("daygle.web")
+
+# Process start, so the settings drawer can show how long this server has run.
+_STARTED_MONOTONIC = time.monotonic()
 
 templates = Environment(
     loader=FileSystemLoader(Path(__file__).resolve().parent / "templates"),
@@ -72,6 +76,38 @@ def admin_enabled() -> bool:
     )
 
 
+def _actor(request: Request) -> str:
+    """Who made an admin request: the session user, the env user, or 'admin'."""
+    return session_admin(request) or config.WEB_ADMIN_USER or "admin"
+
+
+def _uptime_label(started: float) -> str:
+    seconds = max(0, int(time.monotonic() - started))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {secs}s"
+    return f"{secs}s"
+
+
+def _server_summary() -> dict[str, Any]:
+    """Read-only facts about the running deployment for the settings drawer."""
+    return {
+        "honeypot_port": config.HONEYPOT_PORT,
+        "honeypot_enabled": config.HONEYPOT_ENABLED,
+        "db_path": str(config.DB_PATH),
+        "python": platform.python_version(),
+        "uptime": _uptime_label(_STARTED_MONOTONIC),
+        "setup_trust_local": config.SETUP_TRUST_LOCAL_NETWORK,
+        "setup_token_on_disk": (config.DATA_DIR / "setup_token").exists(),
+        "trusted_proxies": len(config.TRUSTED_PROXIES),
+        "auto_purge": config.RETENTION_AUTO_PURGE,
+        "purge_minutes": config.RETENTION_CHECK_MINUTES,
+    }
+
+
 def setup_required() -> bool:
     """Fresh databases with no environment-provided admin require initial setup."""
     if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
@@ -92,6 +128,24 @@ def _password_hash(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, PASSWORD_HASH_ITERATIONS
     ).hex()
+
+
+def _verify_admin_credentials(username: str, password: str) -> bool:
+    """Constant-time check of a username/password pair against the admin account."""
+    credentials = _admin_credentials()
+    if not credentials:
+        return False
+    expected_user, expected_password, salt = credentials
+    if not secrets.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8")):
+        return False
+    if salt is None:
+        return secrets.compare_digest(password.encode("utf-8"), expected_password.encode("utf-8"))
+    try:
+        salt_bytes = bytes.fromhex(salt)
+    except ValueError:
+        log.error("stored admin salt is not valid hex; refusing to sign in")
+        return False
+    return hmac.compare_digest(_password_hash(password, salt_bytes), expected_password)
 
 
 class AuthThrottled(Exception):
@@ -157,6 +211,23 @@ def _client_ip(request: Request) -> str:
         forwarded = _forwarded_client(request.headers.get("x-forwarded-for", ""))
         if forwarded:
             return forwarded
+    return peer
+
+
+def _trusted_client_ip(request: Request) -> str | None:
+    """Client address for trust decisions, or None when the origin is unknown.
+
+    Differs from _client_ip(): a request that carries X-Forwarded-For from a
+    peer outside TRUSTED_PROXIES was forwarded by something we cannot
+    attribute, so its peer address is the proxy, not the visitor. Reporting
+    that as the client would let an unlisted reverse proxy look local.
+    """
+    peer = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if _is_trusted_proxy(peer):
+        return _forwarded_client(forwarded) or peer
+    if forwarded:
+        return None
     return peer
 
 
@@ -226,14 +297,68 @@ def _clear_auth_failures(key: str) -> None:
         _AUTH_FAILURES.pop(key, None)
 
 
-def admin_auth(request: Request) -> bool:
+SESSION_COOKIE_NAME = "daygle_session"
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _from_other_site(request: Request) -> bool:
+    """True when the browser reports the request as coming from another site.
+
+    Together with the SameSite=Lax session cookie this is the CSRF guard for
+    state-changing requests. A missing header (older browser, curl, API client)
+    is treated as first-party so scripts keep working.
+    """
+    return request.headers.get("sec-fetch-site", "").strip().lower() not in {
+        "",
+        "same-origin",
+        "none",
+    }
+
+
+def _hash_session_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _session_token(request: Request) -> str | None:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    return token or None
+
+
+def session_admin(request: Request) -> str | None:
+    """Username of the signed-in admin, or None without a live session."""
+    token = _session_token(request)
+    if not token:
+        return None
+    return db.admin_session_username(_hash_session_token(token))
+
+
+def _request_is_https(request: Request) -> bool:
+    """True when the browser reached us over TLS, directly or via a trusted proxy."""
+    if request.url.scheme == "https":
+        return True
+    peer = request.client.host if request.client else ""
+    if _is_trusted_proxy(peer):
+        forwarded = request.headers.get("x-forwarded-proto", "")
+        return forwarded.split(",")[0].strip().lower() == "https"
+    return False
+
+
+def _safe_next_path(raw: str | None) -> str:
+    """Only a local path may be used as the post-login destination."""
+    if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
+        return "/"
+    if any(ord(char) < 32 for char in raw):
+        return "/"
+    return raw
+
+
+def _basic_admin_auth(request: Request) -> bool:
     """Return True when the request presents valid admin basic-auth credentials.
 
-    Successful Basic-auth headers are cached briefly so dashboard polling does
-    not run PBKDF2 on every request. Failed attempts are throttled per source IP.
+    Successful Basic-auth headers are cached briefly so API polling does not run
+    PBKDF2 on every request. Failed attempts are throttled per source IP.
     """
-    credentials = _admin_credentials()
-    if not credentials:
+    if not _admin_credentials():
         return False
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Basic "):
@@ -250,17 +375,7 @@ def admin_auth(request: Request) -> bool:
     except (IndexError, ValueError):
         _record_auth_failure(_throttle_key(ip))
         return False
-    expected_user, expected_password, salt = credentials
-    user_ok = secrets.compare_digest(user.encode("utf-8"), expected_user.encode("utf-8"))
-    if not user_ok:
-        _record_auth_failure(_throttle_key(ip))
-        return False
-    if salt is None:
-        pass_ok = secrets.compare_digest(password.encode("utf-8"), expected_password.encode("utf-8"))
-    else:
-        candidate = _password_hash(password, bytes.fromhex(salt))
-        pass_ok = hmac.compare_digest(candidate, expected_password)
-    if not pass_ok:
+    if not _verify_admin_credentials(user, password):
         _record_auth_failure(_throttle_key(ip))
         return False
     _clear_auth_failures(_throttle_key(ip))
@@ -268,12 +383,26 @@ def admin_auth(request: Request) -> bool:
     return True
 
 
-def dashboard_auth_error() -> HTMLResponse:
-    """Challenge the browser for configured dashboard credentials."""
-    return HTMLResponse(
-        "<h1>Authentication required</h1><p>Sign in with your dashboard admin account.</p>",
-        status_code=401,
-        headers={"WWW-Authenticate": 'Basic realm="Daygle Dashboard", charset="UTF-8"'},
+def admin_auth(request: Request) -> bool:
+    """True for a signed-in session, or valid Basic credentials.
+
+    A session cookie is accepted only for same-origin requests, so a cross-site
+    request cannot drive admin actions with a borrowed cookie.
+    """
+    if session_admin(request):
+        return request.method in SAFE_METHODS or not _from_other_site(request)
+    return _basic_admin_auth(request)
+
+
+def login_redirect(request: Request) -> RedirectResponse:
+    """Send an unauthenticated browser to the sign-in form."""
+    target = request.url.path
+    if request.url.query:
+        target += "?" + request.url.query
+    return RedirectResponse(
+        "/login?next=" + quote(target, safe=""),
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
@@ -286,11 +415,10 @@ def json_error(
 
 
 def api_auth_error() -> Response:
-    return json_error(
-        401,
-        "dashboard authentication required",
-        {"WWW-Authenticate": 'Basic realm="Daygle Dashboard", charset="UTF-8"'},
-    )
+    # No Basic challenge: the dashboard uses a sign-in page, and a challenge
+    # here would make browsers pop a credential prompt on a failed background
+    # fetch. API clients can still send Basic credentials explicitly.
+    return json_error(401, "dashboard authentication required")
 
 
 def _admin_guard(request: Request) -> JSONResponse | None:
@@ -305,6 +433,19 @@ def _admin_guard(request: Request) -> JSONResponse | None:
 def dashboard_requires_auth(request: Request) -> bool:
     """Configured deployments protect dashboard data; empty legacy installs remain public."""
     return admin_enabled() and not admin_auth(request)
+
+
+def setup_available() -> bool:
+    """True while the install has no dashboard account to sign in with.
+
+    Unlike setup_required(), this also covers databases upgraded from before
+    the setup feature: they stay reachable without a login, but the operator
+    can create an account through the one-time setup link instead of editing
+    environment variables.
+    """
+    if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
+        return False
+    return db.admin_credentials() is None
 
 
 def setup_response() -> RedirectResponse:
@@ -335,21 +476,33 @@ CSP_TEMPLATE = (
     "img-src 'self' data:; "
     "connect-src 'self'; "
     "base-uri 'none'; "
-    "form-action 'none'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'"
+)
+
+# The sign-in and setup pages are static forms with no scripts, so they get a
+# tighter policy than the dashboard.
+FORM_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'"
 )
 
 
 def _enforce_storage_limits() -> dict[str, int]:
-    """Apply age retention and the last-resort disk guard.
+    """Apply age retention, the last-resort disk guard and the audit-log cap.
 
     Runs in a worker thread; it is safe to call from tests and the scheduler.
-    A window of 0 means no automatic deletion at all, including the disk guard:
-    upgraded databases stay at 0 until an admin opts in.
+    A window of 0 means no automatic deletion of events at all, including the
+    disk guard: upgraded databases stay at 0 until an admin opts in. The
+    `admin_actions` cap is independent of that window - the audit log is not
+    event history - and `record_admin_action` already applies it on every write;
+    repeating it here trims a table that grew some other way, such as a restored
+    backup.
     """
+    pruned_actions = db.prune_admin_actions()
     days = db.retention_days()
     if days <= 0:
-        return {"removed": 0}
+        return {"removed": 0, "pruned_actions": pruned_actions}
 
     removed = db.delete_events_older_than(days * 24)
     max_bytes = config.DB_MAX_MB * 1024 * 1024
@@ -368,7 +521,7 @@ def _enforce_storage_limits() -> dict[str, int]:
     if removed:
         metrics.inc("retention_deleted_total", removed)
         log.info("retention removed %d events", removed)
-    return {"removed": removed}
+    return {"removed": removed, "pruned_actions": pruned_actions}
 
 
 async def _retention_worker() -> None:
@@ -387,9 +540,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     db.init_db()
-    if setup_required():
+    if setup_available():
         log.warning(
-            "Initial admin setup required. Read the one-time token from %s "
+            "Dashboard account setup is available. Read the one-time token from %s "
             "(mode 0600) and open /setup?key=... from a trusted network. "
             "The token expires after %d minutes.",
             db.setup_token_path(),
@@ -465,24 +618,69 @@ def valid_setup_token(request: Request) -> bool:
     return db.validate_setup_token(request.query_params.get("key", ""))
 
 
+def _setup_without_token(request: Request) -> bool:
+    """True when this client may run first-run setup without the setup token.
+
+    Setup is open to the machine itself and to private networks so a fresh
+    install stores its admin hash straight from /setup. A public client still
+    needs the one-time token, which only somebody with host access can read.
+    """
+    if not config.SETUP_TRUST_LOCAL_NETWORK:
+        return False
+    client = _trusted_client_ip(request)
+    if client is None:
+        # Forwarded by an unlisted proxy: the real client is not known, so do
+        # not extend the local-network shortcut to whoever it forwarded.
+        return False
+    try:
+        addr = ipaddress.ip_address(client.split("%", 1)[0])
+    except ValueError:
+        # An unparseable address is not treated as local.
+        return False
+    return addr.is_private
+
+
+def setup_link_page() -> HTMLResponse:
+    """Explain how to obtain the token when /setup is opened without one.
+
+    Bare "/setup" is where a fresh install's dashboard redirects, so this page
+    has to tell the operator what to run instead of dead-ending them.
+    """
+    return HTMLResponse(
+        templates.get_template("setup_required.html").render(
+            token_path=str(db.setup_token_path()),
+            ttl_minutes=config.SETUP_TOKEN_TTL_MINUTES,
+        ),
+        status_code=404,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": FORM_CSP,
+        },
+    )
+
+
 @app.get("/setup", response_class=HTMLResponse)
 def setup_page(request: Request) -> Any:
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
-    if not setup_required():
+    if not setup_available():
         return RedirectResponse("/", status_code=303)
-    if not valid_setup_token(request):
-        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-        return HTMLResponse("This installation requires its first-run setup link.", status_code=404, headers=headers)
+    if not valid_setup_token(request) and not _setup_without_token(request):
+        return setup_link_page()
     return HTMLResponse(
-        templates.get_template("setup.html").render(error=None, setup_key=db.setup_token()),
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"},
+        templates.get_template("setup.html").render(
+            error=None, setup_key=db.setup_token() or ""
+        ),
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
     )
 
 
 @app.post("/setup", response_class=HTMLResponse)
 async def setup_admin(request: Request) -> Any:
+    if _from_other_site(request):
+        return PlainTextResponse("Cross-site requests are not accepted here.", status_code=403)
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
-    if not setup_required():
+    if not setup_available():
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         return HTMLResponse("Invalid setup form.", status_code=415, headers={"Cache-Control": "no-store"})
@@ -491,9 +689,10 @@ async def setup_admin(request: Request) -> Any:
         return HTMLResponse("Setup form is too large.", status_code=413, headers={"Cache-Control": "no-store"})
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     submitted_token = values.get("setup_key", [""])[0]
-    if not db.validate_setup_token(submitted_token):
+    token_ok = db.validate_setup_token(submitted_token)
+    if not token_ok and not _setup_without_token(request):
         _record_auth_failure(_throttle_key("setup:" + _client_ip(request)))
-        return HTMLResponse("This setup link is invalid or has expired.", status_code=404, headers={"Cache-Control": "no-store"})
+        return setup_link_page()
     username = values.get("username", [""])[0].strip()
     password = values.get("password", [""])[0]
     confirmation = values.get("password_confirm", [""])[0]
@@ -510,14 +709,127 @@ async def setup_admin(request: Request) -> Any:
         return HTMLResponse(
             templates.get_template("setup.html").render(error=error, setup_key=submitted_token),
             status_code=400,
-            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"},
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
         )
 
     salt = secrets.token_bytes(16)
     password_hash = _password_hash(password, salt)
-    if not db.complete_admin_setup(username, salt.hex(), password_hash, submitted_token):
+    if not db.complete_admin_setup(
+        username, salt.hex(), password_hash, submitted_token, require_token=token_ok
+    ):
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+def login_page(
+    request: Request,
+    *,
+    error: str | None = None,
+    username: str = "",
+    next_path: str = "/",
+    status_code: int = 200,
+) -> HTMLResponse:
+    html = templates.get_template("login.html").render(
+        error=error,
+        username=username,
+        next_path=next_path,
+        setup_available=setup_available(),
+    )
+    return HTMLResponse(
+        html,
+        status_code=status_code,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": FORM_CSP,
+        },
+    )
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request) -> Any:
+    if setup_required():
+        return setup_response()
+    if admin_auth(request):
+        return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+    return login_page(request, next_path=_safe_next_path(request.query_params.get("next")))
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def login_submit(request: Request) -> Any:
+    if _from_other_site(request):
+        return login_page(
+            request,
+            error="Sign-in requests must come from this dashboard.",
+            status_code=403,
+        )
+    if setup_required():
+        return setup_response()
+    if not admin_enabled():
+        return login_page(
+            request,
+            error="No dashboard account exists yet. Create one from the setup link first.",
+            status_code=409,
+        )
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        return login_page(request, error="Invalid sign-in form.", status_code=415)
+    body = await request.body()
+    if len(body) > 4096:
+        return login_page(request, error="Sign-in form is too large.", status_code=413)
+    values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
+    username = values.get("username", [""])[0].strip()
+    password = values.get("password", [""])[0]
+    next_path = _safe_next_path(values.get("next", ["/"])[0])
+    throttle_key = _throttle_key(_client_ip(request))
+    try:
+        _check_throttle(throttle_key)
+    except AuthThrottled:
+        return login_page(
+            request,
+            error="Too many failed sign-in attempts. Try again later.",
+            username=username,
+            next_path=next_path,
+            status_code=429,
+        )
+    if not _verify_admin_credentials(username, password):
+        _record_auth_failure(throttle_key)
+        return login_page(
+            request,
+            error="That username or password is not correct.",
+            username=username,
+            next_path=next_path,
+            status_code=401,
+        )
+    _clear_auth_failures(throttle_key)
+    token = secrets.token_urlsafe(32)
+    db.create_admin_session(_hash_session_token(token), username, config.SESSION_TTL_HOURS)
+    response = RedirectResponse(next_path, status_code=303)
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        max_age=config.SESSION_TTL_HOURS * 3600,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.post("/logout")
+def logout(request: Request) -> Response:
+    if _from_other_site(request):
+        return PlainTextResponse("Cross-site requests are not accepted here.", status_code=403)
+    token = _session_token(request)
+    if token:
+        db.delete_admin_session(_hash_session_token(token))
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -525,7 +837,7 @@ def dashboard(request: Request) -> Any:
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
-        return dashboard_auth_error()
+        return login_redirect(request)
     nonce = secrets.token_urlsafe(16)
     stats = db.get_summary()
     admin = admin_enabled()
@@ -543,6 +855,11 @@ def dashboard(request: Request) -> Any:
         date_format=config.DATE_FORMAT,
         relative_format=config.RELATIVE_FORMAT,
         retention=retention,
+        admin_name=session_admin(request),
+        session_ttl_hours=config.SESSION_TTL_HOURS,
+        server=_server_summary(),
+        recent_actions=db.recent_admin_actions(5) if admin else [],
+        password_changeable=db.admin_credentials() is not None,
     )
     return HTMLResponse(html, headers={"Content-Security-Policy": CSP_TEMPLATE.format(nonce=nonce)})
 
@@ -587,7 +904,7 @@ def blocklist(
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
-        return api_auth_error()
+        return login_redirect(request)
     if min_events <= 0:
         return PlainTextResponse(db.blocklist_text())
     rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
@@ -623,6 +940,12 @@ def admin_purge(request: Request) -> Any:
 
     removed_older = db.delete_events_older_than(older_hours) if older_hours else 0
     removed_ips = db.delete_events_for_ips(ips) if ips else 0
+    if removed_older or removed_ips:
+        db.record_admin_action(
+            _actor(request),
+            "purged_events",
+            f"older_than_hours={older_hours or 0} ips={len(ips)} removed={removed_older + removed_ips}",
+        )
 
     return {
         "removed_older_than_hours": removed_older,
@@ -634,22 +957,28 @@ def admin_purge(request: Request) -> Any:
 
 
 @app.get("/api/retention")
-def api_retention(request: Request) -> Any:
+def api_retention(request: Request, days: int | None = None) -> Any:
     """Current server-side retention window, persisted in app_settings.
 
     Returns the active retention_days (0 when not yet configured) and how many
-    events would be removed by a purge to that window. Public only when no admin
-    has been configured; otherwise admin auth is required.
+    events would be removed by a purge to that window. Pass ?days=N to count for
+    a window that is not saved yet, so the dashboard can warn before shrinking
+    it without writing anything. Public only when no admin has been configured;
+    otherwise admin auth is required.
     """
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
         return api_auth_error()
-    days = db.retention_days()
+    active = db.retention_days()
+    target = active if days is None else days
+    if not 0 <= target <= 9999:
+        return json_error(400, "days must be between 0 and 9999")
     return {
-        "retention_days": days,
-        "enabled": days > 0,
-        "older_than": db.count_events_older_than_days(days),
+        "retention_days": active,
+        "enabled": active > 0,
+        "days": target,
+        "older_than": db.count_events_older_than_days(target),
     }
 
 
@@ -691,11 +1020,72 @@ async def admin_update_retention(request: Request) -> Any:
         return json_error(400, "retention_days must be <= 9999")
 
     db.set_retention_days(days)
+    db.record_admin_action(_actor(request), "retention_changed", f"{days} days")
     return {
         "retention_days": days,
         "enabled": days > 0,
         "older_than": db.count_events_older_than_days(days),
     }
+
+
+@app.post("/api/admin/password")
+async def admin_change_password(request: Request) -> Any:
+    """Change the stored admin password after re-checking the current one.
+
+    Every dashboard session is revoked afterwards, so a leaked cookie stops
+    working as soon as the password rotates.
+    """
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    store = db.admin_credentials()
+    if store is None:
+        return json_error(409, "this install signs in with WEB_ADMIN_USER/WEB_ADMIN_PASS")
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        return json_error(415, "content-type must be application/json")
+    body = await request.body()
+    if len(body) > 4096:
+        return json_error(413, "request body is too large")
+    try:
+        data = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError:
+        return json_error(400, "invalid json")
+
+    current = data.get("current_password") if isinstance(data, dict) else None
+    new_password = data.get("new_password") if isinstance(data, dict) else None
+    if not isinstance(current, str) or not isinstance(new_password, str):
+        return json_error(400, "current_password and new_password are required")
+    if not _verify_admin_credentials(store["username"], current):
+        return json_error(403, "current password is not correct")
+    if len(new_password) < 12:
+        return json_error(400, "new_password must be at least 12 characters")
+    if len(new_password) > 1024:
+        return json_error(400, "new_password must be 1024 characters or fewer")
+
+    salt = secrets.token_bytes(16)
+    if not db.update_admin_password(salt.hex(), _password_hash(new_password, salt)):
+        return json_error(409, "no stored admin account to update")
+    revoked = db.delete_all_admin_sessions()
+    db.record_admin_action(_actor(request), "password_changed", f"{revoked} sessions revoked")
+    log.info("admin password changed; %d sessions revoked", revoked)
+    response = JSONResponse({"changed": True, "sessions_revoked": revoked})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.post("/api/admin/sign-out-all")
+def admin_sign_out_all(request: Request) -> Any:
+    """Revoke every dashboard session, including the one making the request."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    revoked = db.delete_all_admin_sessions()
+    db.record_admin_action(_actor(request), "signed_out_all", f"{revoked} sessions revoked")
+    response = JSONResponse({"revoked": revoked})
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.delete("/api/events/all")
@@ -704,7 +1094,9 @@ def admin_delete_all_events(request: Request) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
-    return {"ok": True, "deleted": db.delete_all_events()}
+    deleted = db.delete_all_events()
+    db.record_admin_action(_actor(request), "deleted_all_events", f"{deleted} events")
+    return {"ok": True, "deleted": deleted}
 
 
 @app.delete("/api/events/{event_id:int}")
@@ -724,7 +1116,7 @@ def export_csv(request: Request) -> Any:
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
-        return api_auth_error()
+        return login_redirect(request)
     return StreamingResponse(
         db.iter_events_csv(),
         media_type="text/csv",
