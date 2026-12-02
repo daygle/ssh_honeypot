@@ -81,6 +81,53 @@ def test_unversioned_database_is_upgraded_in_place(tmp_path, monkeypatch):
         assert db.get_summary()["connections_total"] == 1
 
 
+def test_version_1_database_gains_the_admin_tables_through_migration_2(tmp_path, monkeypatch):
+    """A release-1 file (events and settings only) is upgraded, not rebuilt."""
+    path = tmp_path / "release-1.db"
+    raw = sqlite3.connect(path)
+    try:
+        raw.executescript(
+            """
+            CREATE TABLE events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                ip_port INTEGER,
+                event TEXT NOT NULL,
+                username TEXT,
+                detail TEXT,
+                client_version TEXT
+            );
+            CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO app_settings (key, value) VALUES ('retention_days', '7');
+            INSERT INTO events (ts, ip, event) VALUES ('2020-01-01T00:00:00Z', '203.0.113.9', 'connect');
+            PRAGMA user_version = 1;
+            """
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with _database(path, tmp_path, monkeypatch):
+        assert db.schema_version() == 1
+        assert "admin_sessions" not in _tables()
+        assert "admin_actions" not in _tables()
+
+        db.init_db()
+
+        assert db.schema_version() == db.SCHEMA_VERSION
+        assert {"admin_sessions", "admin_actions"} <= _tables()
+        # The upgrade keeps the history and settings it already had...
+        assert db.get_summary()["connections_total"] == 1
+        assert db.retention_days() == 7
+        # ...and the new tables are usable, which init_db's session purge and
+        # the dashboard's audit trail both depend on.
+        db.record_admin_action("admin", "test.upgrade", "after the upgrade")
+        assert db.recent_admin_actions(1)[0]["action"] == "test.upgrade"
+        db.create_admin_session("a" * 64, "admin", ttl_hours=1)
+        assert db.admin_session_username("a" * 64) == "admin"
+
+
 def test_pending_migrations_run_in_order(tmp_path, monkeypatch):
     def _add_marker(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE TABLE migration_marker (id INTEGER)")
