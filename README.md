@@ -219,9 +219,9 @@ Retention changes, purges, "Delete All Records", password changes and
 "Sign out everywhere" are appended to the `admin_actions` table with the acting
 username and a short detail. The newest five are listed in the Server group, so
 events that disappear during a retention window can be attributed afterwards.
-The table keeps its newest 500 rows: the hourly background check that enforces
-the event window prunes the rest, so the audit trail cannot grow without bound,
-and that cap applies even when event retention is switched off.
+The table keeps its newest 500 rows: the cap is applied on every write (and
+repeated by the hourly background check), so the audit trail cannot grow
+without bound whether or not event retention is switched off.
 
 ### Credential storage
 
@@ -289,23 +289,11 @@ python -m app.maintenance restore --input /data/backups/honeypot.db --yes
 ```
 
 `prune` caps the `admin_actions` audit log at its newest 500 rows (`--keep`
-overrides that). The hourly retention check does the same, so only installs with
-`RETENTION_AUTO_PURGE=0` need to schedule it. Daily at 04:17 on a host install
-(adjust the checkout path), from `crontab -e`:
-
-```cron
-17 4 * * * cd /opt/ssh_honeypot && .venv/bin/python -m app.maintenance prune >> /var/log/honeypot-prune.log 2>&1
-```
-
-The same schedule in Docker Compose, where it runs inside the running container
-rather than on the host:
-
-```cron
-17 4 * * * cd /opt/ssh_honeypot && docker compose exec -T daygle-ssh-honeypot python -m app.maintenance prune >> /var/log/honeypot-prune.log 2>&1
-```
-
-Each run prints `{"keep": 500, "pruned": N}`, so the log shows whether anything
-was dropped.
+overrides that). Nothing needs to be scheduled for this: the table is capped on
+every write, and the hourly retention check repeats the cap, whatever
+`RETENTION_AUTO_PURGE` is set to. `prune` is there for trimming a table that
+grew some other way - a restored backup, or a database from an older version -
+and prints `{"keep": 500, "pruned": N}` so you can see what went.
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
 Backups use SQLite's online backup API and are safe while the app runs; stop the

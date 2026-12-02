@@ -222,24 +222,42 @@ def test_age_retention_removes_only_old_events():
     assert [row["ip"] for row in db.get_ip_rows()] == ["198.51.100.7"]
 
 
-def test_retention_check_caps_the_audit_log():
-    """admin_actions must not grow without bound, even with retention off."""
-    db.set_retention_days(0)
+def _seed_admin_actions(count: int) -> None:
+    """Insert actions straight into the table, past the cap writes apply."""
+    with db._connect() as conn:
+        conn.executemany(
+            "INSERT INTO admin_actions (ts, actor, action, detail) VALUES (?, ?, ?, ?)",
+            [
+                (db.now_iso(), "admin", "retention_changed", f"{index} days")
+                for index in range(count)
+            ],
+        )
+
+
+def test_audit_log_is_capped_while_recording():
+    """Every write trims the log, so no scheduler is needed to bound it."""
     total = db.ADMIN_ACTIONS_KEEP + 12
     for index in range(total):
         db.record_admin_action("admin", "retention_changed", f"{index} days")
 
+    details = [
+        row["detail"] for row in db.recent_admin_actions(db.ADMIN_ACTIONS_KEEP)
+    ]
+    assert len(details) == db.ADMIN_ACTIONS_KEEP
+    assert details[0] == f"{total - 1} days"
+    assert details[-1] == f"{total - db.ADMIN_ACTIONS_KEEP} days"
+    assert db.prune_admin_actions() == 0
+
+
+def test_retention_check_prunes_actions_that_grew_behind_the_cap():
+    """A table filled some other way (a restored backup) is trimmed hourly."""
+    db.set_retention_days(0)
+    _seed_admin_actions(db.ADMIN_ACTIONS_KEEP + 12)
+
     result = web._enforce_storage_limits()
 
     assert result["pruned_actions"] == 12
-    with db._connect() as conn:
-        details = [
-            row["detail"]
-            for row in conn.execute("SELECT detail FROM admin_actions ORDER BY id")
-        ]
-    assert len(details) == db.ADMIN_ACTIONS_KEEP
-    assert details[-1] == f"{total - 1} days"
-    assert db.recent_admin_actions(1)[0]["detail"] == details[-1]
+    assert db.recent_admin_actions(1)[0]["detail"] == f"{db.ADMIN_ACTIONS_KEEP + 11} days"
 
 
 def test_event_writer_records_and_drains():
@@ -376,10 +394,9 @@ def test_maintenance_backup_and_stats(tmp_path, capsys):
 
 
 def test_maintenance_prune_caps_the_audit_log(capsys):
-    """Scheduling `prune` is the cap for installs without the retention worker."""
+    """The command trims a log that grew behind the per-write cap."""
     total = db.ADMIN_ACTIONS_KEEP + 7
-    for index in range(total):
-        db.record_admin_action("admin", "retention_changed", f"{index} days")
+    _seed_admin_actions(total)
 
     assert maintenance.main(["prune"]) == 0
     assert json.loads(capsys.readouterr().out) == {

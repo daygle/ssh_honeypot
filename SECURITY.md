@@ -58,8 +58,9 @@ intentional:
   are appended to the `admin_actions` table with the acting username. The newest
   five are shown in the settings drawer's Server group so missing events can be
   attributed to an admin or to the background retention check. The table is
-  capped at its newest 500 rows by the same background check, which runs even
-  when event retention is off, so the audit trail cannot fill the database.
+  capped at its newest 500 rows on every write, and again by the background
+  check, so the audit trail cannot fill the database even with event retention
+  switched off.
 - `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
   counts only, never event rows. Restrict them at the proxy if needed.
 - First-run setup is open without a token only to loopback, private and

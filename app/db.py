@@ -501,14 +501,30 @@ def update_admin_password(salt: str, password_hash: str) -> bool:
     return True
 
 
+def _drop_old_admin_actions(conn: sqlite3.Connection, keep: int) -> int:
+    """Delete every admin action outside the newest `keep` rows."""
+    return conn.execute(
+        "DELETE FROM admin_actions WHERE id NOT IN "
+        "(SELECT id FROM admin_actions ORDER BY id DESC LIMIT ?)",
+        (keep,),
+    ).rowcount
+
+
 def record_admin_action(actor: str, action: str, detail: str = "") -> None:
-    """Append one admin action; failing to log must not fail the request."""
+    """Append one admin action and keep the table at its newest rows.
+
+    The cap is applied on every write, so the audit log stays bounded whether or
+    not the retention worker is running. Admin actions are rare (a few a day), so
+    the extra indexed delete costs nothing. Failing to log must not fail the
+    request.
+    """
     try:
         with _connect() as conn:
             conn.execute(
                 "INSERT INTO admin_actions (ts, actor, action, detail) VALUES (?, ?, ?, ?)",
                 (now_iso(), _clip(actor) or "admin", action, _clip(detail)),
             )
+            _drop_old_admin_actions(conn, ADMIN_ACTIONS_KEEP)
     except sqlite3.Error:
         log.exception("could not record admin action %s", action)
 
@@ -523,15 +539,16 @@ def recent_admin_actions(limit: int = 5) -> list[dict[str, str]]:
 
 
 def prune_admin_actions(keep: int = ADMIN_ACTIONS_KEEP) -> int:
-    """Drop all but the newest `keep` admin actions; returns how many went."""
+    """Drop all but the newest `keep` admin actions; returns how many went.
+
+    `record_admin_action` already applies the default cap on every write, so
+    this is for trimming a table that grew some other way (a restored backup, an
+    older database) or for applying a different cap.
+    """
     if keep < 0:
         raise ValueError("keep must be >= 0")
     with _connect() as conn:
-        return conn.execute(
-            "DELETE FROM admin_actions WHERE id NOT IN "
-            "(SELECT id FROM admin_actions ORDER BY id DESC LIMIT ?)",
-            (keep,),
-        ).rowcount
+        return _drop_old_admin_actions(conn, keep)
 
 
 def _fmt(dt: datetime) -> str:

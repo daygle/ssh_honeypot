@@ -494,7 +494,9 @@ def _enforce_storage_limits() -> dict[str, int]:
     A window of 0 means no automatic deletion of events at all, including the
     disk guard: upgraded databases stay at 0 until an admin opts in. The
     `admin_actions` cap is independent of that window - the audit log is not
-    event history, and the newest rows must stay available either way.
+    event history - and `record_admin_action` already applies it on every write;
+    repeating it here trims a table that grew some other way, such as a restored
+    backup.
     """
     pruned_actions = db.prune_admin_actions()
     days = db.retention_days()
