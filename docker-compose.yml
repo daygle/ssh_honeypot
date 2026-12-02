@@ -4,7 +4,7 @@ services:
     container_name: daygle-ssh-honeypot
     restart: unless-stopped
     ports:
-      # The honeypot owns port 22 - see README "Port 22 cutover" before starting.
+      # The honeypot owns port 22 - see README "Port 22 cutover and first run".
       - "22:22"
       # Dashboard (put a reverse proxy + TLS in front for public access).
       - "8080:8080"

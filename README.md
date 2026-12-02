@@ -1,9 +1,15 @@
+# Daygle SSH honeypot
+
+A decoy SSH service that records every connection and credential attempt, with
+a FastAPI dashboard for reading, exporting and pruning that history. It runs as
+one container with the SQLite database and decoy host key on a volume.
+
 ## Quick start (Debian 13)
 
 Install Docker first. Docker's official apt repository:
 
 ```bash
-sapt-get update
+apt-get update
 apt-get install -y ca-certificates curl
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
@@ -26,6 +32,7 @@ Then clone and run:
 ```bash
 cd /opt/
 git clone https://github.com/daygle/ssh_honeypot
+cd ssh_honeypot
 ```
 
 The honeypot takes host port **22**. Before starting it, move your real SSH daemon off 22 (keep your current SSH session open the whole time):
@@ -106,11 +113,11 @@ with `BACKUP_KEEP`), and that file is what you restore with
 `python -m app.maintenance restore --input ... --yes`. Keep a copy off the
 host: without it there is no way back from a migration you regret.
 
-## What to run before starting
+## Port 22 cutover and first run
 
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
-3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and a restart issues a fresh one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
+3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and the next start after it expires writes a new one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
 4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the settings drawer to end the session. To read the IP list in the browser open `http://your-server:8080/ssh-blocklist.txt` while signed in; a firewall consumes the `blocklist` CLI instead (see [Blocklist enforcement](#blocklist-enforcement)).
 
 ## Development
@@ -138,7 +145,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `HONEYPOT_BANNER` | `OpenSSH_8.9p1 Ubuntu-3ubuntu0.6` | Banner shown to scanners, without the `SSH-2.0-` prefix (asyncssh adds that) |
 | `HONEYPOT_ENABLED` | `1` | Set `0` to run the dashboard alone |
 | `WEB_HOST` | `0.0.0.0` | Address the dashboard binds to |
-| `WEB_PORT` | `8080` | Dashboard port |
+| `WEB_PORT` | `8080` | Dashboard port (`PORT` is also accepted, for hosts that inject it) |
 | `DATA_DIR` | `/data` in Docker, `./data` otherwise | Where SQLite + host key are stored |
 | `DB_PATH` | `$DATA_DIR/honeypot.db` | SQLite database file |
 | `HOST_KEY_PATH` | `$DATA_DIR/host_key` | Decoy SSH host key (generated on first start) |
@@ -147,7 +154,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `DATE_FORMAT` | `%Y-%m-%d %H:%M:%S %Z` | Default date/time display format |
 | `RELATIVE_FORMAT` | `compact` | Default relative-time style: `compact` or `verbose` |
 | `SETUP_TOKEN_TTL_MINUTES` | `1440` | How long the one-time setup link stays valid |
-| `SETUP_TRUST_LOCAL_NETWORK` | `1` | Allow first-run setup without a token from loopback/private addresses; set `0` to always require the token |
+| `SETUP_TRUST_LOCAL_NETWORK` | `1` | Allow first-run setup without a token from loopback, private or link-local addresses; set `0` to always require the token |
 | `STORE_CREDENTIALS` | `1` | Set `0` to store `[redacted]` instead of captured passwords/public-key fingerprints |
 | `AUTH_FAILURE_LIMIT` | `10` | Failed dashboard logins per source IP before `429` |
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
@@ -262,8 +269,10 @@ Three unauthenticated probes are available for orchestration and monitoring:
   `pending_writes`. It returns `503` only when the database is unavailable.
 - `GET /metrics` - Prometheus text format with counters
   (`daygle_events_recorded_total`, `daygle_events_dropped_total`,
+  `daygle_connections_rejected_total`, `daygle_retention_deleted_total`,
   `daygle_http_requests_total`, `daygle_auth_failures_total`) and gauges
-  (active connections, pending writes, database size, free disk).
+  (`daygle_active_connections`, `daygle_event_writes_pending`,
+  `daygle_database_size_bytes`, `daygle_disk_free_bytes`).
 
 These endpoints expose aggregates only, never event rows. Restrict them at the
 reverse proxy if the dashboard is public.
