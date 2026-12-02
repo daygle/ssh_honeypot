@@ -669,6 +669,31 @@ class TestRetentionCount:
         assert older >= 1
 
 
+class TestRetentionPreview:
+    def test_counts_events_for_an_unsaved_window(self, admin_client, seed_two_ips):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        active = c.get("/api/retention", headers=auth).json()
+
+        preview = c.get("/api/retention", headers=auth, params={"days": 1}).json()
+        # The seed keeps one 2020 event, so a one-day window would purge it.
+        assert preview["older_than"] >= 1
+        assert preview["days"] == 1
+        # Previewing reads only: it must not save the window it counted for.
+        assert preview["retention_days"] == active["retention_days"] == db.retention_days()
+
+        wide = c.get("/api/retention", headers=auth, params={"days": 9999}).json()
+        assert wide["older_than"] == 0
+
+    def test_rejects_out_of_range_preview_days(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        for bad in (10000, -1):
+            res = c.get("/api/retention", headers=auth, params={"days": bad})
+            assert res.status_code == 400
+            assert res.json()["detail"] == "days must be between 0 and 9999"
+
+
 class TestDashboardAfterDeletion:
     def test_dashboard_no_longer_shows_deleted_event(self, admin_client, seed_two_ips):
         c, user, pass_ = admin_client

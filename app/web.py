@@ -890,22 +890,28 @@ def admin_purge(request: Request) -> Any:
 
 
 @app.get("/api/retention")
-def api_retention(request: Request) -> Any:
+def api_retention(request: Request, days: int | None = None) -> Any:
     """Current server-side retention window, persisted in app_settings.
 
     Returns the active retention_days (0 when not yet configured) and how many
-    events would be removed by a purge to that window. Public only when no admin
-    has been configured; otherwise admin auth is required.
+    events would be removed by a purge to that window. Pass ?days=N to count for
+    a window that is not saved yet, so the dashboard can warn before shrinking
+    it without writing anything. Public only when no admin has been configured;
+    otherwise admin auth is required.
     """
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
         return api_auth_error()
-    days = db.retention_days()
+    active = db.retention_days()
+    target = active if days is None else days
+    if not 0 <= target <= 9999:
+        return json_error(400, "days must be between 0 and 9999")
     return {
-        "retention_days": days,
-        "enabled": days > 0,
-        "older_than": db.count_events_older_than_days(days),
+        "retention_days": active,
+        "enabled": active > 0,
+        "days": target,
+        "older_than": db.count_events_older_than_days(target),
     }
 
 

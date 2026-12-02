@@ -227,6 +227,8 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
         context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
         try:
             page = context.new_page()
+            # Shortening the window now asks for confirmation.
+            page.on("dialog", lambda dialog: dialog.accept())
             _sign_in(page, dashboard)
 
             # Waits use locators rather than wait_for_function: the dashboard's
@@ -292,6 +294,8 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
         context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
         try:
             page = context.new_page()
+            # Restoring the window turns retention back on, which also confirms.
+            page.on("dialog", lambda dialog: dialog.accept())
             _sign_in(page, dashboard)
             page.click("#settings-open")
             days = page.locator("#retention-days-input")
@@ -392,6 +396,64 @@ def test_purge_keeps_its_button_and_reenables_the_controls(dashboard):
         finally:
             context.close()
             browser.close()
+
+
+def test_shorter_window_warns_before_saving(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    original: str | None = None
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            page.click("#settings-open")
+            days = page.locator("#retention-days-input")
+            days.wait_for()
+            original = days.input_value()
+            status = page.locator("#retention-status-msg")
+
+            days.fill("5")
+            with page.expect_event("dialog") as info:
+                page.click("#retention-save")
+            warning = info.value
+            try:
+                assert f"from {original} days to 5 days" in warning.message
+                # The smoke database is empty, so the warning reports no candidates.
+                assert "purge" in warning.message
+            finally:
+                warning.dismiss()
+
+            # Dismissing leaves the saved window alone.
+            page.reload(wait_until="load")
+            page.click("#settings-open")
+            days.wait_for()
+            assert days.input_value() == original
+
+            # Accepting applies the shorter window.
+            days.fill("5")
+            with page.expect_event("dialog") as info:
+                page.click("#retention-save")
+            info.value.accept()
+            page.wait_for_selector("#retention-status-msg.ok")
+            assert "5 days" in status.inner_text()
+        finally:
+            # Lengthening the window again does not ask for confirmation.
+            try:
+                if original is not None and not page.is_closed():
+                    panel = page.locator("#settings-panel")
+                    if panel.count() and not panel.is_visible():
+                        page.click("#settings-open")
+                    page.locator("#retention-off").uncheck()
+                    days = page.locator("#retention-days-input")
+                    days.fill(original)
+                    page.click("#retention-save")
+                    page.wait_for_selector("#retention-status-msg.ok")
+                    assert days.input_value() == original
+            finally:
+                context.close()
+                browser.close()
 
 
 def test_sign_in_page_reports_a_wrong_password(dashboard):
