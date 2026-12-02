@@ -32,7 +32,7 @@ HOST_KEY_PATH = Path(os.environ.get("HOST_KEY_PATH", str(DATA_DIR / "host_key"))
 # Honeypot (decoy SSH listener) ---------------------------------------------
 
 HONEYPOT_ENABLED = _flag("HONEYPOT_ENABLED", True)
-HONEYPOT_HOST = os.environ.get("HONEYPOT_HOST", "0.0.0.0")
+HONEYPOT_HOST = os.environ.get("HONEYPOT_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - decoy accepts internet traffic
 HONEYPOT_PORT = _int("HONEYPOT_PORT", 22)
 # Advertised SSH banner. Many scanners fingerprint the server first; a
 # plausibly boring banner keeps them talking. Exclude the "SSH-2.0-" protocol
@@ -42,7 +42,7 @@ HONEYPOT_BANNER = os.environ.get("HONEYPOT_BANNER", "OpenSSH_8.9p1 Ubuntu-3ubunt
 
 # Dashboard -----------------------------------------------------------------
 
-WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")
+WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - dashboard is published deliberately
 # Some hosting platforms inject PORT; standalone runs use WEB_PORT.
 WEB_PORT = _int("WEB_PORT", _int("PORT", 8080))
 
@@ -52,6 +52,58 @@ WEB_PORT = _int("WEB_PORT", _int("PORT", 8080))
 # install is not accidentally exposed.
 WEB_ADMIN_USER = os.environ.get("WEB_ADMIN_USER", "").strip()
 WEB_ADMIN_PASS = os.environ.get("WEB_ADMIN_PASS", "").strip()
+# Failed Basic-auth attempts are counted per source IP inside this window. Once
+# the limit is reached requests get 429 instead of another PBKDF2 evaluation.
+AUTH_FAILURE_LIMIT = max(1, _int("AUTH_FAILURE_LIMIT", 10))
+AUTH_FAILURE_WINDOW_SECONDS = max(30, _int("AUTH_FAILURE_WINDOW_SECONDS", 300))
+# Successful Basic-auth headers are cached briefly so a dashboard refresh does
+# not pay for PBKDF2 on every API call. Revocation still takes effect within
+# this window.
+AUTH_CACHE_SECONDS = max(0, _int("AUTH_CACHE_SECONDS", 60))
+
+# First-run setup -----------------------------------------------------------
+# The one-time setup token expires after this many minutes. The token is also
+# written to DATA_DIR/setup_token (mode 0600) so it is not printed in logs.
+SETUP_TOKEN_TTL_MINUTES = max(1, _int("SETUP_TOKEN_TTL_MINUTES", 1440))
+
+# Storage growth ------------------------------------------------------------
+# Automatic retention enforcement and a last-resort disk guard. Age retention
+# uses the dashboard's retention_days setting (new databases default to 30 days;
+# upgraded ones to 0, so enabling deletion is explicit). While a window is set,
+# the disk guard deletes the oldest events in batches when the database or
+# filesystem crosses these thresholds (0 disables a threshold).
+RETENTION_AUTO_PURGE = _flag("RETENTION_AUTO_PURGE", True)
+RETENTION_CHECK_MINUTES = max(1, _int("RETENTION_CHECK_MINUTES", 60))
+DB_MAX_MB = max(0, _int("DB_MAX_MB", 1024))
+MIN_FREE_MB = max(0, _int("MIN_FREE_MB", 256))
+# Cap on queued database writes. When full, new event rows are dropped and a
+# metric is incremented rather than letting the process grow without bound.
+EVENT_QUEUE_SIZE = max(100, _int("EVENT_QUEUE_SIZE", 10_000))
+
+# Connection limits ---------------------------------------------------------
+HONEYPOT_MAX_CONNECTIONS = max(1, _int("HONEYPOT_MAX_CONNECTIONS", 256))
+HONEYPOT_MAX_PER_IP = max(1, _int("HONEYPOT_MAX_PER_IP", 20))
+
+# Payload limits ------------------------------------------------------------
+# The dashboard renders at most this many per-IP rows per refresh; the API can
+# request up to API_IP_LIMIT rows. Totals still report the full unique count.
+DASHBOARD_IP_LIMIT = max(1, _int("DASHBOARD_IP_LIMIT", 200))
+API_IP_LIMIT = max(1, _int("API_IP_LIMIT", 5000))
+
+# Whether captured passwords and public-key fingerprints are stored. Disable
+# on shared or regulated hosts; usernames and connection metadata are kept.
+STORE_CREDENTIALS = _flag("STORE_CREDENTIALS", True)
+
+# Reverse proxy / TLS -------------------------------------------------------
+# Comma-separated peer IPs or CIDRs whose X-Forwarded-For header is trusted for
+# client-IP attribution (auth throttling and request logs). Leave empty when
+# the dashboard is reached directly. The bundled deploy/Caddyfile terminates
+# TLS and forwards to the dashboard; set this to the proxy network there.
+TRUSTED_PROXIES = tuple(
+    part.strip()
+    for part in os.environ.get("TRUSTED_PROXIES", "").split(",")
+    if part.strip()
+)
 
 
 # Dashboard display preferences ------------------------------------------------

@@ -671,6 +671,9 @@
       <div class="panel-head">
         <h2>SSH Blocklist Feed</h2>
         <span class="hint">Unique Source IPs, Most Recent First</span>
+        {% if stats.ips_truncated %}
+        <span class="hint">Showing {{ stats.ips|length }} of {{ stats.ips_total }}</span>
+        {% endif %}
         <div class="feed-head-actions">
           <button class="chip" id="copy-ips" type="button">Copy All IPs</button>
           <a class="chip" href="/ssh-blocklist.txt">ssh-blocklist.txt</a>

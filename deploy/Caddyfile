@@ -1,0 +1,21 @@
+# TLS reverse proxy for the Daygle dashboard.
+#
+# Start with:
+#   DOMAIN=honeypot.example.com \
+#     docker compose -f docker-compose.yml -f deploy/compose.tls.yml up -d
+#
+# Caddy obtains and renews a certificate automatically for a public domain.
+# For localhost it uses Caddy's internal CA (browsers will warn).
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy daygle-ssh-honeypot:8080
+}

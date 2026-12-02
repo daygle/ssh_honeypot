@@ -7,15 +7,24 @@ cron job and nothing to truncate/reinsert.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
+import logging
+import os
 import secrets
+import shutil
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
-from typing import Any, Iterator, Optional
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
-from . import config
+from . import config, metrics
+
+log = logging.getLogger("daygle.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -34,7 +43,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 -- Superseded by the covering indexes below.
 DROP INDEX IF EXISTS idx_events_ip;
-DROP INDEX IF EXISTS idx_events_ts;
+-- Covers age-based retention and "older than" counts.
+CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts);
 -- Covers the per-IP aggregates without touching the table.
 CREATE INDEX IF NOT EXISTS idx_events_ip_event_ts ON events (ip, event, ts);
 -- Covers the hourly connection histogram.
@@ -47,8 +57,14 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # database (or the dashboard) with megabyte-sized usernames or banners.
 MAX_FIELD_LEN = 512
 
-# Default event-retention window, in days.
+# Default event-retention window for a brand-new database, in days. Databases
+# that already existed before retention was configured stay at 0 (opt-in) so an
+# upgrade never deletes history on its own.
 DEFAULT_RETENTION_DAYS = 30
+
+# Timestamp for the one-time setup token. Older installs have the token value
+# but no timestamp; init_db backfills it without invalidating the link.
+SETUP_TOKEN_CREATED_KEY = "setup_token_created"  # noqa: S105 - settings key, not a secret
 
 CSV_HEADER = ("timestamp_utc", "ip", "ip_port", "event", "username", "detail", "client_version")
 
@@ -90,10 +106,177 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
+# Event writer --------------------------------------------------------------
+# SQLite writes are serialized behind one worker thread. Network callbacks
+# submit work and return immediately, so a slow checkpoint cannot stall the
+# asyncio event loop. The bounded semaphore prevents an attacker from growing
+# the queue without limit; excess events are dropped and counted.
+
+_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daygle-event-writer")
+_pending_writes = threading.BoundedSemaphore(config.EVENT_QUEUE_SIZE)
+_pending_lock = threading.Lock()
+_pending_count = 0
+_pending_zero = threading.Event()
+_pending_zero.set()
+
+
+def _finish_write() -> None:
+    """Mark one queued write complete and wake wait_for_pending at zero."""
+    global _pending_count
+    with _pending_lock:
+        _pending_count -= 1
+        if _pending_count <= 0:
+            _pending_zero.set()
+    _pending_writes.release()
+
+
+def _submit_tracked(fn: Callable[..., Any], *args: Any) -> Future[Any] | None:
+    """Queue a write, or return None when the bounded queue is full."""
+    global _pending_count
+    if not _pending_writes.acquire(blocking=False):
+        metrics.inc("events_dropped_total")
+        return None
+    with _pending_lock:
+        _pending_count += 1
+        _pending_zero.clear()
+    try:
+        return _writer.submit(fn, *args)
+    except Exception:
+        _finish_write()
+        raise
+
+
+def _run_event_write(
+    event: str,
+    ip: str,
+    ip_port: int | None,
+    username: str | None,
+    detail: str | None,
+    client_version: str | None,
+) -> int:
+    try:
+        return record_event(
+            event,
+            ip,
+            ip_port,
+            username=username,
+            detail=detail,
+            client_version=client_version,
+        )
+    except Exception:
+        log.exception("event write failed")
+        raise
+    finally:
+        _finish_write()
+
+
+def submit_event(
+    event: str,
+    ip: str,
+    ip_port: int | None = None,
+    username: str | None = None,
+    detail: str | None = None,
+    client_version: str | None = None,
+) -> Future[int] | None:
+    """Queue an event write and return its future, or None when the queue is full."""
+    future = _submit_tracked(
+        _run_event_write, event, ip, ip_port, username, detail, client_version
+    )
+    if future is None:
+        log.warning("event queue full; dropping %s event", event)
+    return future
+
+
+def _run_client_version_update(event_id: int, version: str) -> None:
+    try:
+        set_client_version(event_id, version)
+    except Exception:
+        log.exception("client banner update failed")
+    finally:
+        _finish_write()
+
+
+def submit_set_client_version(event_id: int | None, version: str | None) -> None:
+    """Queue a banner update without blocking the connection callback."""
+    if event_id is None or not version:
+        return
+    try:
+        _submit_tracked(_run_client_version_update, event_id, version)
+    except Exception:
+        log.exception("could not queue client banner update")
+
+
+def wait_for_pending(timeout: float = 10.0) -> bool:
+    """Wait until queued writes have drained. Returns False on timeout."""
+    return _pending_zero.wait(timeout)
+
+
+def pending_events() -> int:
+    """Number of event writes still queued (for /readyz and metrics)."""
+    with _pending_lock:
+        return _pending_count
+
+
+def shutdown_writer() -> None:
+    """Drain and stop the event writer (process shutdown/tests)."""
+    _writer.shutdown(wait=True)
+
+
+# Setup-token file ----------------------------------------------------------
+
+def setup_token_path() -> Path:
+    return config.DATA_DIR / "setup_token"
+
+
+def _write_setup_token_file(token: str | None) -> None:
+    """Write the token outside the database with owner-only permissions."""
+    path = setup_token_path()
+    try:
+        if token:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(token + "\n", encoding="utf-8")
+            os.chmod(path, 0o600)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        log.exception("could not update setup token file %s", path)
+
+
+def _setup_token_created() -> str | None:
+    row = _connect().execute(
+        "SELECT value FROM app_settings WHERE key = ?", (SETUP_TOKEN_CREATED_KEY,)
+    ).fetchone()
+    return row["value"] if row and row["value"] else None
+
+
+def _setup_token_expired(created: str | None) -> bool:
+    if not created:
+        return False
+    try:
+        then = datetime.strptime(created, TS_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return True
+    return datetime.now(UTC) - then > timedelta(minutes=config.SETUP_TOKEN_TTL_MINUTES)
+
+
+def validate_setup_token(token: str) -> bool:
+    """Constant-time token check plus the configured age limit."""
+    expected = setup_token()
+    if not expected or not token:
+        return False
+    if not secrets.compare_digest(expected.encode("utf-8"), token.encode("utf-8")):
+        return False
+    return not _setup_token_expired(_setup_token_created())
+
+
 def init_db() -> None:
     conn = _connect()
     tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-    legacy_install = "events" in tables and "app_settings" not in tables
+    # An events table means this database predates this run (fresh files have no
+    # tables yet). Used to keep automatic retention opt-in for upgrades.
+    existing_install = "events" in tables
+    legacy_install = existing_install and "app_settings" not in tables
+    token: str | None = None
     with conn:
         conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.execute(
@@ -104,13 +287,40 @@ def init_db() -> None:
             "SELECT value FROM app_settings WHERE key = 'admin_setup'"
         ).fetchone()
         if state and state["value"] == "required":
-            conn.execute(
-                "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('setup_token', ?)",
-                (secrets.token_urlsafe(32),),
-            )
+            token = setup_token()
+            created = _setup_token_created()
+            if not token or _setup_token_expired(created):
+                token = secrets.token_urlsafe(32)
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES ('setup_token', ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (token,),
+                )
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (SETUP_TOKEN_CREATED_KEY, now_iso()),
+                )
+            elif not created:
+                conn.execute(
+                    "INSERT INTO app_settings (key, value) VALUES (?, ?)",
+                    (SETUP_TOKEN_CREATED_KEY, now_iso()),
+                )
         else:
-            conn.execute("DELETE FROM app_settings WHERE key = 'setup_token'")
+            conn.execute("DELETE FROM app_settings WHERE key IN ('setup_token', ?)", (SETUP_TOKEN_CREATED_KEY,))
+        retention = conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'retention_days'"
+        ).fetchone()
+        if not retention or not retention["value"]:
+            # Brand-new databases get the 30-day default; upgraded databases
+            # default to 0 so enabling deletion is an explicit choice.
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('retention_days', ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                ("0" if existing_install else str(DEFAULT_RETENTION_DAYS),),
+            )
     conn.executescript(SCHEMA)
+    _write_setup_token_file(token)
 
 
 def admin_setup_required() -> bool:
@@ -151,11 +361,15 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
         stored_token = conn.execute(
             "SELECT value FROM app_settings WHERE key = 'setup_token'"
         ).fetchone()
+        created = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?", (SETUP_TOKEN_CREATED_KEY,)
+        ).fetchone()
         if (
             not state
             or state["value"] != "required"
             or not stored_token
             or not secrets.compare_digest(stored_token["value"].encode("utf-8"), token.encode("utf-8"))
+            or _setup_token_expired(created["value"] if created else None)
         ):
             conn.rollback()
             return False
@@ -168,10 +382,11 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
                 ("admin_password_hash", password_hash),
                 ("admin_setup", "complete"),
                 ("setup_token", ""),
-                ("retention_days", str(DEFAULT_RETENTION_DAYS)),
+                (SETUP_TOKEN_CREATED_KEY, ""),
             ],
         )
         conn.commit()
+        _write_setup_token_file(None)
         return True
     except Exception:
         conn.rollback()
@@ -183,34 +398,52 @@ def _fmt(dt: datetime) -> str:
 
 
 def now_iso() -> str:
-    return _fmt(datetime.now(timezone.utc))
+    return _fmt(datetime.now(UTC))
 
 
-def _clip(value: Optional[str]) -> Optional[str]:
+def _clip(value: str | None) -> str | None:
     if value is None or len(value) <= MAX_FIELD_LEN:
         return value
     return value[:MAX_FIELD_LEN]
 
 
+def _redact_detail(event: str, detail: str | None) -> str | None:
+    """Apply the configured sensitive-data policy at the storage boundary."""
+    if detail is not None and event in {"password", "pubkey"} and not config.STORE_CREDENTIALS:
+        return "[redacted]"
+    return detail
+
+
 def record_event(
     event: str,
     ip: str,
-    ip_port: Optional[int] = None,
-    username: Optional[str] = None,
-    detail: Optional[str] = None,
-    client_version: Optional[str] = None,
+    ip_port: int | None = None,
+    username: str | None = None,
+    detail: str | None = None,
+    client_version: str | None = None,
 ) -> int:
     """Insert one event row and return its id."""
     with _connect() as conn:
         cur = conn.execute(
             "INSERT INTO events (ts, ip, ip_port, event, username, detail, client_version)"
             " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (now_iso(), ip, ip_port, event, _clip(username), _clip(detail), _clip(client_version)),
+            (
+                now_iso(),
+                ip,
+                ip_port,
+                event,
+                _clip(username),
+                _clip(_redact_detail(event, detail)),
+                _clip(client_version),
+            ),
         )
-        return int(cur.lastrowid)
+        event_id = int(cur.lastrowid)
+    # Count only after the write commits.
+    metrics.inc("events_recorded_total")
+    return event_id
 
 
-def set_client_version(event_id: int, client_version: Optional[str]) -> None:
+def set_client_version(event_id: int, client_version: str | None) -> None:
     """Fill in the client banner once the SSH version exchange has completed."""
     if not client_version:
         return
@@ -221,17 +454,42 @@ def set_client_version(event_id: int, client_version: Optional[str]) -> None:
         )
 
 
-def _ip_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    return [dict(r) for r in conn.execute(_IP_AGGREGATE_SQL)]
+def _ip_rows(conn: sqlite3.Connection, limit: int | None = None, offset: int = 0) -> list[dict[str, Any]]:
+    sql = _IP_AGGREGATE_SQL
+    params: tuple[Any, ...] = ()
+    if limit is not None and limit > 0:
+        sql += " LIMIT ? OFFSET ?"
+        params = (limit, max(0, offset))
+    return [dict(r) for r in conn.execute(sql, params)]
 
 
-def get_ip_rows() -> list[dict[str, Any]]:
-    """Per-IP aggregates, most recently seen first."""
-    return _ip_rows(_connect())
+def get_ip_rows(limit: int | None = None, offset: int = 0) -> list[dict[str, Any]]:
+    """Per-IP aggregates, newest first, optionally paginated."""
+    return _ip_rows(_connect(), limit=limit, offset=offset)
+
+
+def _top_ip_rows(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+    return [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT ip,
+                   SUM(event = 'connect') AS connections,
+                   SUM(event IN ('password', 'pubkey')) AS auth_attempts,
+                   MIN(ts) AS first_seen,
+                   MAX(ts) AS last_seen
+            FROM events
+            GROUP BY ip
+            ORDER BY connections DESC, last_seen DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    ]
 
 
 def _hourly(conn: sqlite3.Connection, hours: int) -> list[dict[str, Any]]:
-    now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     start = now - timedelta(hours=hours - 1)
     rows = conn.execute(
         """
@@ -255,9 +513,19 @@ def get_hourly_connections(hours: int = 24) -> list[dict[str, Any]]:
     return _hourly(_connect(), hours)
 
 
-def get_summary(recent_limit: int = 25, top_limit: int = 8) -> dict[str, Any]:
-    """Everything the dashboard needs, in one call."""
-    cutoff = _fmt(datetime.now(timezone.utc) - timedelta(hours=24))
+def get_summary(
+    recent_limit: int = 25,
+    top_limit: int = 8,
+    ip_limit: int | None = None,
+) -> dict[str, Any]:
+    """Everything the dashboard needs, in one bounded call.
+
+    ``ip_limit`` defaults to DASHBOARD_IP_LIMIT; pass 0 for no limit. The
+    response always reports ``ips_total`` so the UI can say when it is truncated.
+    """
+    limit = config.DASHBOARD_IP_LIMIT if ip_limit is None else ip_limit
+    limit = limit if limit > 0 else None
+    cutoff = _fmt(datetime.now(UTC) - timedelta(hours=24))
     conn = _connect()
     totals = conn.execute(
         """
@@ -274,11 +542,9 @@ def get_summary(recent_limit: int = 25, top_limit: int = 8) -> dict[str, Any]:
         {"cutoff": cutoff},
     ).fetchone()
     recent = [dict(r) for r in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (recent_limit,))]
-    ips = _ip_rows(conn)
+    ips = _ip_rows(conn, limit=limit)
+    top_ips = _top_ip_rows(conn, top_limit)
     hourly = _hourly(conn, 24)
-
-    # Derived from the per-IP rows rather than a second GROUP BY pass.
-    top_ips = sorted(ips, key=lambda r: (r["connections"], r["last_seen"]), reverse=True)[:top_limit]
     counts = {k: totals[k] or 0 for k in
               ("connections_total", "connections_24h", "auth_total", "auth_24h", "unique_ips", "unique_ips_24h")}
     return {
@@ -290,6 +556,9 @@ def get_summary(recent_limit: int = 25, top_limit: int = 8) -> dict[str, Any]:
         "recent": recent,
         "hourly": hourly,
         "ips": ips,
+        "ips_total": counts["unique_ips"],
+        "ips_truncated": bool(limit and len(ips) < counts["unique_ips"]),
+        "ips_limit": limit,
     }
 
 
@@ -353,7 +622,9 @@ def delete_events_for_ips(ips: list[str]) -> int:
         return 0
     placeholders = ", ".join("?" * len(ips))
     with _connect() as conn:
-        cur = conn.execute(f"DELETE FROM events WHERE ip IN ({placeholders})", ips)
+        cur = conn.execute(
+            f"DELETE FROM events WHERE ip IN ({placeholders})", ips  # nosec B608  # noqa: S608
+        )
         return int(cur.rowcount)
 
 
@@ -369,7 +640,7 @@ def delete_events_older_than(hours: int) -> int:
     if hours <= 0:
         return 0
     with _connect() as conn:
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime(TS_FORMAT)
+        cutoff = (datetime.now(UTC) - timedelta(hours=hours)).strftime(TS_FORMAT)
         cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
         return int(cur.rowcount)
 
@@ -379,7 +650,7 @@ def count_events_older_than(hours: int) -> int:
     if hours <= 0:
         return 0
     conn = _connect()
-    cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime(TS_FORMAT)
+    cutoff = (datetime.now(UTC) - timedelta(hours=hours)).strftime(TS_FORMAT)
     row = conn.execute("SELECT COUNT(*) AS c FROM events WHERE ts < ?", (cutoff,)).fetchone()
     return int(row["c"]) if row else 0
 
@@ -401,28 +672,7 @@ def retention_days() -> int:
         return 0
 
 
-def ensure_default_retention_days() -> int:
-    """Idempotently seed the default retention_days row if the row is missing.
 
-    Returns the current retention_days after the call. This exists so the
-    dashboard can guarantee a server-side retention value exists on installs
-    that enabled admin via environment variables without going through first-run
-    setup (where the seed is also written).
-
-    Note: a value of 0 is a real, persisted setting (retention disabled), so we
-    only seed when the row itself is absent --- never overwrite an explicit 0.
-    """
-    conn = _connect()
-    row = conn.execute(
-        "SELECT value FROM app_settings WHERE key = 'retention_days'"
-    ).fetchone()
-    if row and row["value"]:
-        try:
-            return int(row["value"])
-        except ValueError:
-            return 0
-    set_retention_days(DEFAULT_RETENTION_DAYS)
-    return DEFAULT_RETENTION_DAYS
 
 
 def set_retention_days(days: int) -> None:
@@ -440,3 +690,90 @@ def count_events_older_than_days(days: int) -> int:
     if days <= 0:
         return 0
     return count_events_older_than(days * 24)
+
+
+def delete_oldest_events(limit: int) -> int:
+    """Delete the oldest `limit` events. Returns rows removed."""
+    if limit <= 0:
+        return 0
+    with _connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id ASC LIMIT ?)",
+            (limit,),
+        )
+        return int(cur.rowcount)
+
+
+# Maintenance ---------------------------------------------------------------
+
+def ping() -> bool:
+    """Return True when the database answers a trivial query."""
+    try:
+        row = _connect().execute("SELECT 1 AS ok").fetchone()
+        return bool(row and row["ok"] == 1)
+    except sqlite3.Error:
+        return False
+
+
+def database_size_bytes() -> int:
+    """Approximate on-disk size of the database, including WAL/SHM files."""
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        path = Path(str(config.DB_PATH) + suffix)
+        with contextlib.suppress(OSError):
+            total += path.stat().st_size
+    return total
+
+
+def disk_free_bytes() -> int:
+    try:
+        return shutil.disk_usage(config.DB_PATH.parent).free
+    except OSError:
+        return 0
+
+
+def backup_to(destination: Path | str) -> Path:
+    """Create a consistent online backup using SQLite's backup API.
+
+    The destination is written to a temporary file and atomically replaced, so a
+    failed backup never leaves a partial file in place.
+    """
+    dest = Path(destination)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp")
+    if tmp.exists():
+        tmp.unlink()
+    source = sqlite3.connect(config.DB_PATH)
+    target = sqlite3.connect(tmp)
+    try:
+        source.backup(target)
+        target.commit()
+    finally:
+        target.close()
+        source.close()
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, dest)
+    return dest
+
+
+def restore_from(source: Path | str) -> None:
+    """Replace the live database from a backup. Stop the app first."""
+    src = Path(source)
+    if not src.exists():
+        raise FileNotFoundError(src)
+    if src.resolve() == config.DB_PATH.resolve():
+        raise ValueError("source and destination are the same file")
+    _local.__dict__.pop("conn", None)
+    for suffix in ("-wal", "-shm"):
+        Path(str(config.DB_PATH) + suffix).unlink(missing_ok=True)
+    shutil.copy2(src, config.DB_PATH)
+    os.chmod(config.DB_PATH, 0o600)
+
+
+def vacuum() -> None:
+    """Rebuild the database file, reclaiming free pages."""
+    conn = _open()
+    try:
+        conn.execute("VACUUM")
+    finally:
+        conn.close()

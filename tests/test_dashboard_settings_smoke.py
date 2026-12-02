@@ -68,7 +68,8 @@ def dashboard(tmp_path_factory):
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and proc.poll() is None:
             try:
-                with urllib.request.urlopen(base + "/healthz", timeout=0.5) as res:
+                # base is a loopback http URL built from a free port.
+                with urllib.request.urlopen(base + "/healthz", timeout=0.5) as res:  # noqa: S310
                     if res.status == 200:
                         ready = True
                         break

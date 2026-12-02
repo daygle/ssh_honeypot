@@ -44,7 +44,35 @@ jobs:
       - name: Run Tests
         env:
           RUN_BROWSER_SMOKE: ${{ matrix.python-version == '3.12' && '1' || '0' }}
-        run: python -m pytest -q
+        run: >-
+          python -m pytest -q
+          --cov=app --cov-report=term-missing --cov-fail-under=80
+
+  quality:
+    name: Lint & Security
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set Up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+
+      - name: Install Dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check app tests
+
+      - name: Static Security Scan
+        run: bandit -q -r app -ll
+
+      - name: Dependency Audit
+        run: pip-audit -r requirements.txt
 
   docker:
     name: Docker Build & Smoke Test

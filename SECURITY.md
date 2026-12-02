@@ -38,7 +38,16 @@ intentional:
   contain honeypot telemetry only). If you expose the dashboard publicly, put it
   behind a reverse proxy with TLS and access control as described in the README.
 - Recorded usernames and passwords are attacker guesses. Treat exports as
-  sensitive data.
+  sensitive data. Set `STORE_CREDENTIALS=0` to keep only usernames and
+  connection metadata; credential details are then stored as `[redacted]`.
+- The dashboard throttles failed Basic-auth attempts per source IP and caches
+  successful headers briefly. `TRUSTED_PROXIES` must list your reverse proxy,
+  otherwise every request appears to come from the proxy address.
+- `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
+  counts only, never event rows. Restrict them at the proxy if needed.
+- The one-time setup token is written to `DATA_DIR/setup_token` with mode 0600,
+  expires after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or
+  included in redirects. Read it from the file to open the setup form.
 - The container is deliberately hardened: unprivileged user, read-only
   filesystem, dropped capabilities and `no-new-privileges`.
 
@@ -53,5 +62,8 @@ Out of scope:
 ## Dependency Updates
 
 Dependabot opens weekly update PRs for the Python, Docker and GitHub Actions
-dependencies. Vulnerabilities in dependencies that affect this project can also
-be reported through the private channel above.
+dependencies. Requirements are pinned to exact versions for reproducible builds.
+CI runs `ruff`, `bandit`, `pip-audit` and the test suite with a coverage floor,
+and published images include provenance and an SBOM. Vulnerabilities in
+dependencies that affect this project can also be reported through the private
+channel above.
