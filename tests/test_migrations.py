@@ -128,6 +128,53 @@ def test_version_1_database_gains_the_admin_tables_through_migration_2(tmp_path,
         assert db.admin_session_username("a" * 64) == "admin"
 
 
+def test_upgrade_snapshots_the_database_before_migrating(tmp_path, monkeypatch):
+    """Going back across a migration is a restore, so the file is copied first."""
+    path = tmp_path / "release-1.db"
+    raw = sqlite3.connect(path)
+    try:
+        db._schema_v1(raw)
+        raw.execute("PRAGMA user_version = 1")
+        raw.execute(
+            "INSERT INTO events (ts, ip, event) VALUES ('2020-01-01T00:00:00Z', '203.0.113.9', 'connect')"
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with _database(path, tmp_path, monkeypatch):
+        db.init_db()
+
+        snapshots = sorted((tmp_path / "backups").glob("honeypot-pre-v1-*.db"))
+        assert len(snapshots) == 1
+        snapshot = sqlite3.connect(snapshots[0])
+        try:
+            # The copy is the pre-upgrade file: version 1, with the event and
+            # without the tables the migration is about to add.
+            assert snapshot.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert snapshot.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+            tables = {
+                row[0]
+                for row in snapshot.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            assert "admin_sessions" not in tables
+        finally:
+            snapshot.close()
+
+        # The next start has nothing left to migrate, so it copies nothing.
+        db.init_db()
+        assert len(list((tmp_path / "backups").glob("honeypot-pre-v*.db"))) == 1
+
+
+def test_fresh_database_is_not_snapshotted_before_migrating(tmp_path, monkeypatch):
+    with _database(tmp_path / "fresh.db", tmp_path, monkeypatch):
+        db.init_db()
+
+        assert not (tmp_path / "backups").exists()
+
+
 def test_pending_migrations_run_in_order(tmp_path, monkeypatch):
     def _add_marker(conn: sqlite3.Connection) -> None:
         conn.execute("CREATE TABLE migration_marker (id INTEGER)")

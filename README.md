@@ -95,6 +95,16 @@ git checkout <sha>
 docker compose build && docker compose up -d
 ```
 
+That rollback works within one schema version. Once a migration has run, the
+older build refuses the database ("schema version is newer than this build
+supports") rather than opening it with the wrong assumptions, so going back
+across a migration means restoring a copy of the file - not rebuilding an old
+image. Before it applies any pending migration the app writes
+`backups/honeypot-pre-v<N>-<timestamp>.db` next to the other backups (rotated
+with `BACKUP_KEEP`), and that file is what you restore with
+`python -m app.maintenance restore --input ... --yes`. Keep a copy off the
+host: without it there is no way back from a migration you regret.
+
 ## What to run before starting
 
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
@@ -223,8 +233,13 @@ closing it drops the hash again. While it is open the page behind it is marked
 
 Retention changes, purges, "Delete All Records", password changes and
 "Sign out everywhere" are appended to the `admin_actions` table with the acting
-username and a short detail. The newest five are listed in the Server group, so
-events that disappear during a retention window can be attributed afterwards.
+username and a short detail. Deletions nobody clicked on are recorded too: the
+hourly retention sweep writes `retention_purged` with the actor `retention`, and
+`maintenance.py purge`, `prune` and `restore` write theirs with the actor
+`cli:<user>` - so a cron job that empties the feed shows up in the same list as
+a change made from the drawer. The newest five are listed in the Server group,
+so events that disappear during a retention window can be attributed
+afterwards.
 The table keeps its newest 500 rows: the cap is applied on every write (and
 repeated by the hourly background check), so the audit trail cannot grow
 without bound whether or not event retention is switched off.
@@ -340,6 +355,10 @@ every write, and the hourly retention check repeats the cap, whatever
 `RETENTION_AUTO_PURGE` is set to. `prune` is there for trimming a table that
 grew some other way - a restored backup, or a database from an older version -
 and prints `{"keep": 500, "pruned": N}` so you can see what went.
+
+`purge`, `prune` and `restore` append their own row to `admin_actions` (actor
+`cli:<user>`), so a deletion made by cron is listed in the dashboard's Server
+group like one made from the drawer. `backup` does not - it destroys nothing.
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
 Backups use SQLite's online backup API and are safe while the app runs.

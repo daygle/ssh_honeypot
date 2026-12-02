@@ -403,15 +403,65 @@ def test_maintenance_prune_caps_the_audit_log(capsys):
         "keep": db.ADMIN_ACTIONS_KEEP,
         "pruned": 7,
     }
-    assert db.recent_admin_actions(1)[0]["detail"] == f"{total - 1} days"
+    newest = db.recent_admin_actions(1)[0]
+    assert newest["action"] == "cli_pruned_actions"
+    assert newest["actor"].startswith("cli:")
+    assert newest["detail"] == f"keep={db.ADMIN_ACTIONS_KEEP} pruned=7"
 
     assert maintenance.main(["prune", "--keep", "10"]) == 0
     assert json.loads(capsys.readouterr().out)["pruned"] == db.ADMIN_ACTIONS_KEEP - 10
+    # The trim is audited, so the log holds the 10 kept rows plus that record.
+    assert len(db.recent_admin_actions(20)) == 11
+    # A repeat run finds only the previous record to trim, and writes its own.
     assert maintenance.main(["prune", "--keep", "10"]) == 0
-    assert json.loads(capsys.readouterr().out)["pruned"] == 0
+    assert json.loads(capsys.readouterr().out)["pruned"] == 1
     assert maintenance.main(["prune", "--keep", "-1"]) == 2
 
 
 def test_maintenance_purge_requires_confirmation(capsys):
     assert maintenance.main(["purge", "--days", "30"]) == 2
     assert "re-run with --yes" in capsys.readouterr().err
+
+
+def test_retention_sweep_audits_the_deletion_it_made():
+    """An hourly deletion with no dashboard open must still be attributable."""
+    db.set_retention_days(1)
+    old_id = db.record_event("connect", "203.0.113.9")
+    with db._connect() as conn:
+        conn.execute("UPDATE events SET ts = '2020-01-01T00:00:00Z' WHERE id = ?", (old_id,))
+
+    web._enforce_storage_limits()
+
+    newest = db.recent_admin_actions(1)[0]
+    assert (newest["action"], newest["actor"]) == ("retention_purged", "retention")
+    assert newest["detail"] == "retention_days=1 removed=1"
+
+
+def test_maintenance_purge_audits_the_deletion_it_made(capsys):
+    old_id = db.record_event("connect", "203.0.113.9")
+    with db._connect() as conn:
+        conn.execute("UPDATE events SET ts = '2020-01-01T00:00:00Z' WHERE id = ?", (old_id,))
+
+    assert maintenance.main(["purge", "--days", "1", "--yes"]) == 0
+    assert json.loads(capsys.readouterr().out)["removed"] == 1
+
+    newest = db.recent_admin_actions(1)[0]
+    assert newest["action"] == "cli_purged_events"
+    assert newest["actor"].startswith("cli:")
+    assert newest["detail"] == "older_than_days=1 removed=1"
+
+
+def test_maintenance_restore_audits_the_swap(tmp_path, capsys):
+    """The restored file carries its own log, so the record goes in afterwards."""
+    db.record_event("connect", "203.0.113.9")
+    backup = tmp_path / "honeypot-20260101T000000.000000Z.db"
+    db.backup_to(backup)
+    db.delete_all_events()
+
+    assert maintenance.main(["restore", "--input", str(backup), "--yes"]) == 0
+    capsys.readouterr()
+
+    assert db.get_summary()["connections_total"] == 1
+    newest = db.recent_admin_actions(1)[0]
+    assert newest["action"] == "cli_restored_backup"
+    assert newest["detail"] == f"backup={backup.name} schema_version={db.SCHEMA_VERSION}"

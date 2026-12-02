@@ -53,11 +53,13 @@ intentional:
   "Sign out everywhere" deletes every session row, so both end a stolen cookie.
   An install that signs in with `WEB_ADMIN_USER`/`WEB_ADMIN_PASS` has no stored
   account to rotate; those credentials must be changed in the environment.
-- Dashboard actions that change or delete data - retention window changes,
-  "Purge now", "Delete All Records", password changes and "Sign out everywhere" -
-  are appended to the `admin_actions` table with the acting username. The newest
-  five are shown in the settings drawer's Server group so missing events can be
-  attributed to an admin or to the background retention check. The table is
+- Actions that change or delete data - retention window changes, "Purge now",
+  "Delete All Records", password changes and "Sign out everywhere" from the
+  dashboard, the hourly retention sweep (actor `retention`) and
+  `maintenance purge`, `prune` and `restore` (actor `cli:<user>`) - are appended
+  to the `admin_actions` table with the acting username. The newest five are
+  shown in the settings drawer's Server group so missing events can be attributed
+  to an admin, a cron job or the background retention check. The table is
   capped at its newest 500 rows on every write, and again by the background
   check, so the audit trail cannot fill the database even with event retention
   switched off.

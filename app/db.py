@@ -137,6 +137,45 @@ def migrate(conn: sqlite3.Connection | None = None) -> int:
         applied += 1
     return applied
 
+
+def pending_migrations(conn: sqlite3.Connection | None = None) -> list[int]:
+    """Migration versions this build still has to apply to the database."""
+    current = schema_version(conn)
+    return [version for version, _, _ in MIGRATIONS if version > current]
+
+
+def _backup_before_migration(conn: sqlite3.Connection) -> Path | None:
+    """Copy a database that already holds data before its first migration runs.
+
+    Rolling back across a schema change is a restore, not a rebuild: an older
+    build refuses a file stamped by a newer one, so the copy taken here is the
+    only way back. SQLite's backup API gives a consistent snapshot under WAL
+    without pausing writers, and the file is rotated with `BACKUP_KEEP` like any
+    other auto-named backup. A brand-new database has nothing to preserve.
+    """
+    if not pending_migrations(conn):
+        return None
+    tables = {
+        row["name"]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+    }
+    if "events" not in tables:
+        return None
+    version = schema_version(conn)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    dest = config.DATA_DIR / "backups" / f"honeypot-pre-v{version}-{stamp}.db"
+    try:
+        backup_to(dest)
+        prune_backups(dest.parent, config.BACKUP_KEEP)
+    except (OSError, sqlite3.Error):
+        # Starting is more useful than refusing, but the upgrade now has no way
+        # back, so say so loudly rather than migrating quietly.
+        log.exception("could not back up the database before migrating it")
+        return None
+    log.info("upgrading schema from v%s; pre-migration backup at %s", version, dest)
+    return dest
+
+
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 # Attacker-controlled strings are capped so a single client cannot bloat the
@@ -176,6 +215,11 @@ _IP_AGGREGATE_SQL = """
 
 _local = threading.local()
 
+# Bumped whenever the database file is replaced underneath the process (a
+# restore). Threads cache their connection, and a cached handle keeps writing to
+# the unlinked file after the swap, so every thread reopens on its next use.
+_generation = 0
+
 
 def _open() -> sqlite3.Connection:
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -193,8 +237,12 @@ def _connect() -> sqlite3.Connection:
     rolls back on error; the connection itself stays open for reuse.
     """
     conn = getattr(_local, "conn", None)
-    if conn is None:
+    if conn is None or getattr(_local, "generation", None) != _generation:
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
         conn = _local.conn = _open()
+        _local.generation = _generation
     return conn
 
 
@@ -368,6 +416,7 @@ def init_db() -> None:
     # tables yet). Used to keep automatic retention opt-in for upgrades.
     existing_install = "events" in tables
     legacy_install = existing_install and "app_settings" not in tables
+    _backup_before_migration(conn)
     migrate(conn)
     token: str | None = None
     with conn:
@@ -1049,6 +1098,7 @@ def _validate_backup(path: Path) -> None:
 
 def restore_from(source: Path | str) -> None:
     """Replace the live database from a validated backup. Stop the app first."""
+    global _generation
     src = Path(source)
     if not src.exists():
         raise FileNotFoundError(src)
@@ -1067,6 +1117,8 @@ def restore_from(source: Path | str) -> None:
         shutil.copy2(src, tmp)
         os.chmod(tmp, 0o600)
         os.replace(tmp, config.DB_PATH)
+        # Any other thread's cached handle still points at the replaced file.
+        _generation += 1
     finally:
         tmp.unlink(missing_ok=True)
 

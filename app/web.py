@@ -521,6 +521,12 @@ def _enforce_storage_limits() -> dict[str, int]:
     if removed:
         metrics.inc("retention_deleted_total", removed)
         log.info("retention removed %d events", removed)
+        # No dashboard action triggers this deletion, so record it here as well:
+        # otherwise an emptying feed is indistinguishable from one that never
+        # received anything.
+        db.record_admin_action(
+            "retention", "retention_purged", f"retention_days={days} removed={removed}"
+        )
     return {"removed": removed, "pruned_actions": pruned_actions}
 
 

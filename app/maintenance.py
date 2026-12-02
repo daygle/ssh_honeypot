@@ -18,11 +18,16 @@ directory, keeping the newest N; without it every backup is kept. ``restore``
 validates the source (SQLite integrity and honeypot tables) before replacing the
 live database and must be explicitly confirmed; stop the app first so no
 connection is holding the old file.
+
+The destructive commands (`purge`, `prune`, `restore`) append a row to
+`admin_actions` with the actor `cli:<user>`, so a deletion run from cron shows
+up in the dashboard's Server group next to one made from the drawer.
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -38,6 +43,15 @@ def _default_backup_path() -> Path:
     # other, which hourly cron jobs would otherwise do at the boundary.
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     return config.DATA_DIR / "backups" / f"honeypot-{stamp}.db"
+
+
+def _cli_actor() -> str:
+    """Audit actor for a command run outside the dashboard, typically from cron."""
+    try:
+        user = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        user = "unknown"
+    return f"cli:{user}"
 
 
 def _cmd_backup(args: argparse.Namespace) -> int:
@@ -68,6 +82,13 @@ def _cmd_restore(args: argparse.Namespace) -> int:
         return 2
     # Bring an older backup up to the current schema before serving it.
     db.init_db()
+    # The restored file brings its own audit log, so the row saying this swap
+    # happened has to be written afterwards, into the new database.
+    db.record_admin_action(
+        _cli_actor(),
+        "cli_restored_backup",
+        f"backup={Path(args.input).name} schema_version={db.schema_version()}",
+    )
     print(json.dumps({"restored": args.input, "schema_version": db.schema_version()}))
     return 0
 
@@ -129,6 +150,14 @@ def _cmd_purge(args: argparse.Namespace) -> int:
         return 2
     db.init_db()
     removed = db.delete_events_older_than(args.days * 24)
+    if removed:
+        # A cron-run purge with no dashboard open would otherwise look like
+        # events that never arrived.
+        db.record_admin_action(
+            _cli_actor(),
+            "cli_purged_events",
+            f"older_than_days={args.days} removed={removed}",
+        )
     print(json.dumps({"days": args.days, "removed": removed}))
     return 0
 
@@ -144,6 +173,12 @@ def _cmd_prune(args: argparse.Namespace) -> int:
         return 2
     db.init_db()
     pruned = db.prune_admin_actions(args.keep)
+    if pruned:
+        # Recorded after the trim, so the record is the newest row: a repeat run
+        # reports it as the single row it removes.
+        db.record_admin_action(
+            _cli_actor(), "cli_pruned_actions", f"keep={args.keep} pruned={pruned}"
+        )
     print(json.dumps({"keep": args.keep, "pruned": pruned}))
     return 0
 
