@@ -223,6 +223,59 @@ def test_gear_shortcut_opens_drawer_and_escape_returns_focus(dashboard):
             browser.close()
 
 
+def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    new_days = 7
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            page.goto(dashboard + "/login", wait_until="load")
+            page.fill("#username", USER)
+            page.fill("#password", PASSWORD)
+            page.click("button[type=submit]")
+            page.wait_for_url(dashboard + "/")
+            page.wait_for_function(
+                "document.querySelectorAll('#timezone-select option').length > 1",
+                timeout=5000,
+            )
+
+            # Waits use locators rather than wait_for_function: the dashboard's
+            # nonce-only script-src makes Chromium reject Playwright's string
+            # predicates as eval.
+            page.click("#settings-open")
+            assert page.locator("#settings-panel").is_visible()
+            days_input = page.locator("#retention-days-input")
+            status = page.locator("#retention-status-msg")
+            days_input.wait_for()
+            assert days_input.input_value() != str(new_days)
+
+            days_input.fill(str(new_days))
+            page.click("#retention-save")
+            page.wait_for_selector("#retention-status-msg.ok")
+            assert f"{new_days} days" in status.inner_text()
+
+            page.reload(wait_until="load")
+            # The retention card is rendered from the server, so it proves the save
+            # reached app_settings rather than just updating the drawer's input.
+            hint = page.locator("#retention .hint")
+            hint.wait_for()
+            assert f"older than {new_days} day" in hint.inner_text().lower()
+
+            page.click("#settings-open")
+            assert page.locator("#retention-days-input").input_value() == str(new_days)
+            # The drawer's status line is loaded from /api/retention, so it also has
+            # to show the persisted window, not the rendered default.
+            page.wait_for_selector(
+                f"#retention-status-msg:has-text('Keeping events for {new_days} days')"
+            )
+        finally:
+            context.close()
+            browser.close()
+
+
 def test_sign_in_page_reports_a_wrong_password(dashboard):
     from playwright.sync_api import sync_playwright
 
