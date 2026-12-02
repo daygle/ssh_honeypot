@@ -813,6 +813,8 @@ def dashboard(request: Request) -> Any:
         date_format=config.DATE_FORMAT,
         relative_format=config.RELATIVE_FORMAT,
         retention=retention,
+        admin_name=session_admin(request),
+        session_ttl_hours=config.SESSION_TTL_HOURS,
     )
     return HTMLResponse(html, headers={"Content-Security-Policy": CSP_TEMPLATE.format(nonce=nonce)})
 
