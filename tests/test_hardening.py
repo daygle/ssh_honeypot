@@ -149,11 +149,14 @@ def test_true_legacy_database_without_app_settings_is_preserved(tmp_path, monkey
         }
         assert "app_settings" in tables
 
-        # An install predating app_settings is already set up: it must not be
-        # pushed back through first-run setup or handed a setup token file.
+        # An install predating app_settings is not pushed back through
+        # first-run setup, but it is handed a one-time setup link so the
+        # operator can create a dashboard account without environment edits.
         assert not db.admin_setup_required()
-        assert db.setup_token() is None
-        assert not db.setup_token_path().exists()
+        token = db.setup_token()
+        assert token
+        assert db.validate_setup_token(token)
+        assert db.setup_token_path().exists()
 
         # Retention stays opt-in and pre-existing history survives the upgrade.
         assert _persisted_retention() == "0"

@@ -139,8 +139,10 @@ def test_empty_database_summary():
 
 def test_init_db_marks_existing_events_database_as_legacy_setup_complete():
     db.init_db()
+    # An upgraded database is not pushed back through first-run setup, but it
+    # does get a one-time link so an admin account can be created on demand.
     assert not db.admin_setup_required()
-    assert db.setup_token() is None
+    assert db.setup_token()
     db.record_event("connect", "203.0.113.9")
     db.init_db()
     assert len(db.get_summary()["recent"]) == 1

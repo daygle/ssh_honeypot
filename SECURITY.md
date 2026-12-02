@@ -33,21 +33,29 @@ intentional:
 - The decoy SSH service never authenticates anyone and never opens a shell - all
   credentials are rejected and only recorded as evidence.
 - A fresh install requires first-run admin setup, after which the dashboard and
-  data exports are protected by HTTP Basic auth. Databases from before that
-  feature with no admin credentials configured remain unauthenticated (they
-  contain honeypot telemetry only). If you expose the dashboard publicly, put it
-  behind a reverse proxy with TLS and access control as described in the README.
+  data exports are protected by a sign-in page and a server-side session cookie.
+  Databases from before that feature with no admin credentials remain
+  unauthenticated (they contain honeypot telemetry only) until an account is
+  created through their one-time setup link. If you expose the dashboard
+  publicly, put it behind a reverse proxy with TLS and access control as
+  described in the README.
 - Recorded usernames and passwords are attacker guesses. Treat exports as
   sensitive data. Set `STORE_CREDENTIALS=0` to keep only usernames and
   connection metadata; credential details are then stored as `[redacted]`.
-- The dashboard throttles failed Basic-auth attempts per source IP and caches
-  successful headers briefly. `TRUSTED_PROXIES` must list your reverse proxy,
-  otherwise every request appears to come from the proxy address.
+- The dashboard throttles failed sign-ins and Basic-auth attempts per source IP
+  and caches successful Basic headers briefly. `TRUSTED_PROXIES` must list your
+  reverse proxy, otherwise every request appears to come from the proxy address.
+- Session cookies hold a random token; only its SHA-256 hash is stored in SQLite.
+  Sessions expire after `SESSION_TTL_HOURS` (12 by default), signing out deletes
+  the row, and the cookie is HttpOnly with `SameSite=Lax` (plus `Secure` when the
+  request arrives over HTTPS).
 - `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
   counts only, never event rows. Restrict them at the proxy if needed.
 - The one-time setup token is written to `DATA_DIR/setup_token` with mode 0600,
   expires after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or
-  included in redirects. Read it from the file to open the setup form.
+  included in redirects. Read it from the file to open the setup form. It is
+  issued whenever the install has no dashboard account, including databases
+  upgraded from before the setup feature.
 - The container is deliberately hardened: unprivileged user, read-only
   filesystem, dropped capabilities and `no-new-privileges`.
 

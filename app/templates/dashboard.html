@@ -164,6 +164,7 @@
   .retention-status-msg.ok { color: var(--emerald); }
   .retention-status-msg.err { color: var(--rose); }
   .settings-actions.disabled { opacity: .5; pointer-events: none; }
+  .signout { margin: 0; display: inline-flex; }
 
   /* ---------- hero ---------- */
   .hero { padding: 4.25rem 0 2.75rem; }
@@ -446,6 +447,11 @@
     <div class="top-right" id="top-right">
       <span class="clock mono" id="utc-clock">--:--:--</span>
       <span class="pill" id="pill"><span class="dot"></span><span id="pill-text">Live · Port {{ honeypot_port }}</span></span>
+      {% if retention.admin_enabled %}
+      <form class="signout" method="post" action="/logout">
+        <button class="chip" type="submit" title="End this dashboard session">Sign out</button>
+      </form>
+      {% endif %}
       <button class="settings-toggle" id="settings-toggle" type="button" aria-label="Display preferences" aria-expanded="false" aria-controls="settings-panel" title="Display preferences">
         <svg class="gear" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
         <svg class="chev" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
@@ -479,6 +485,7 @@
         </div>
         <div class="settings-section">
           <div class="settings-section-head">Retention</div>
+          {% if retention.admin_enabled %}
           <div class="settings-row">
             <label class="muted" for="retention-days-input">Keep events for</label>
             <input class="chip retention-input" id="retention-days-input" type="number"
@@ -494,6 +501,12 @@
             <button class="chip" id="retention-save" type="button">Save</button>
             <button class="chip" id="retention-purge" type="button">Purge now</button>
           </div>
+          {% else %}
+          <div class="settings-row">
+            <span class="retention-status-msg">No dashboard account exists yet, so retention cannot be changed here.
+              Open the one-time setup link (token in <code>DATA_DIR/setup_token</code>) to create one.</span>
+          </div>
+          {% endif %}
         </div>
       </div>
     </div>
@@ -577,7 +590,7 @@
           {% if retention.admin_enabled %}
           Adjust the window in the settings panel (gear menu) and use <strong>Purge now</strong> there to remove old events.
           {% else %}
-          <span class="dimmed">Admin credentials not configured — set WEB_ADMIN_USER / WEB_ADMIN_PASS to enable manual purge.</span>
+          <span class="dimmed">No dashboard account yet — open the setup link (token in <code>DATA_DIR/setup_token</code>) to enable manual purge.</span>
           {% endif %}
         </p>
       </div>
@@ -963,12 +976,8 @@
   }
 
   function wireRetention() {
-    if (!CAN_DELETE) {
-      disableRetentionActions(true);
-      if ($('#retention-save')) $('#retention-save').textContent = 'Admin required';
-      if ($('#retention-purge')) $('#retention-purge').textContent = 'Admin required';
-      return;
-    }
+    // The server only renders these controls when an admin account exists.
+    if (!CAN_DELETE) return;
     $('#retention-save')?.addEventListener('click', (e) => { e.stopPropagation(); saveRetention(); });
     $('#retention-purge')?.addEventListener('click', (e) => { e.stopPropagation(); purgeToRetention(); });
     $('#retention-days-input')?.addEventListener('keydown', (e) => {
@@ -1040,6 +1049,11 @@
   async function refresh() {
     try {
       const res = await fetch('/api/stats', { cache: 'no-store' });
+      if (res.status === 401) {
+        // The session expired or was signed out elsewhere; ask for sign-in again.
+        window.location.assign('/login?next=' + encodeURIComponent(location.pathname));
+        return;
+      }
       if (!res.ok) throw new Error('stats fetch failed');
       const s = await res.json();
       renderStats(s);

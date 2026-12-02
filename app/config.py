@@ -47,19 +47,23 @@ WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - d
 WEB_PORT = _int("WEB_PORT", _int("PORT", 8080))
 
 # Admin / deletion ----------------------------------------------------------
-# Basic-auth credentials for the admin deletion/purge endpoints. If either
-# is empty the admin endpoints are disabled (return 404) so a default
-# install is not accidentally exposed.
+# Optional environment credentials. Normally the dashboard account is created
+# through the one-time setup form; when both of these are set they take
+# precedence and setup is skipped. Basic auth with these credentials (or the
+# stored account) remains available for API clients.
 WEB_ADMIN_USER = os.environ.get("WEB_ADMIN_USER", "").strip()
 WEB_ADMIN_PASS = os.environ.get("WEB_ADMIN_PASS", "").strip()
-# Failed Basic-auth attempts are counted per source IP inside this window. Once
-# the limit is reached requests get 429 instead of another PBKDF2 evaluation.
+# Failed sign-ins are counted per source IP inside this window. Once the limit
+# is reached requests get 429 instead of another PBKDF2 evaluation.
 AUTH_FAILURE_LIMIT = max(1, _int("AUTH_FAILURE_LIMIT", 10))
 AUTH_FAILURE_WINDOW_SECONDS = max(30, _int("AUTH_FAILURE_WINDOW_SECONDS", 300))
-# Successful Basic-auth headers are cached briefly so a dashboard refresh does
-# not pay for PBKDF2 on every API call. Revocation still takes effect within
-# this window.
+# Successful Basic-auth headers are cached briefly so API clients do not pay for
+# PBKDF2 on every request. Revocation still takes effect within this window.
 AUTH_CACHE_SECONDS = max(0, _int("AUTH_CACHE_SECONDS", 60))
+# Signed-in dashboard sessions are stored server-side and referenced by an
+# HttpOnly cookie. Sessions expire after this many hours; signing out or expiry
+# deletes the row, so a copied cookie stops working.
+SESSION_TTL_HOURS = max(1, _int("SESSION_TTL_HOURS", 12))
 
 # First-run setup -----------------------------------------------------------
 # The one-time setup token expires after this many minutes. The token is also

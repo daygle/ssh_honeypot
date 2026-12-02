@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import (
@@ -91,6 +91,24 @@ def _password_hash(password: str, salt: bytes) -> str:
     return hashlib.pbkdf2_hmac(
         "sha256", password.encode("utf-8"), salt, PASSWORD_HASH_ITERATIONS
     ).hex()
+
+
+def _verify_admin_credentials(username: str, password: str) -> bool:
+    """Constant-time check of a username/password pair against the admin account."""
+    credentials = _admin_credentials()
+    if not credentials:
+        return False
+    expected_user, expected_password, salt = credentials
+    if not secrets.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8")):
+        return False
+    if salt is None:
+        return secrets.compare_digest(password.encode("utf-8"), expected_password.encode("utf-8"))
+    try:
+        salt_bytes = bytes.fromhex(salt)
+    except ValueError:
+        log.error("stored admin salt is not valid hex; refusing to sign in")
+        return False
+    return hmac.compare_digest(_password_hash(password, salt_bytes), expected_password)
 
 
 class AuthThrottled(Exception):
@@ -225,14 +243,68 @@ def _clear_auth_failures(key: str) -> None:
         _AUTH_FAILURES.pop(key, None)
 
 
-def admin_auth(request: Request) -> bool:
+SESSION_COOKIE_NAME = "daygle_session"
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _from_other_site(request: Request) -> bool:
+    """True when the browser reports the request as coming from another site.
+
+    Together with the SameSite=Lax session cookie this is the CSRF guard for
+    state-changing requests. A missing header (older browser, curl, API client)
+    is treated as first-party so scripts keep working.
+    """
+    return request.headers.get("sec-fetch-site", "").strip().lower() not in {
+        "",
+        "same-origin",
+        "none",
+    }
+
+
+def _hash_session_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _session_token(request: Request) -> str | None:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    return token or None
+
+
+def session_admin(request: Request) -> str | None:
+    """Username of the signed-in admin, or None without a live session."""
+    token = _session_token(request)
+    if not token:
+        return None
+    return db.admin_session_username(_hash_session_token(token))
+
+
+def _request_is_https(request: Request) -> bool:
+    """True when the browser reached us over TLS, directly or via a trusted proxy."""
+    if request.url.scheme == "https":
+        return True
+    peer = request.client.host if request.client else ""
+    if _is_trusted_proxy(peer):
+        forwarded = request.headers.get("x-forwarded-proto", "")
+        return forwarded.split(",")[0].strip().lower() == "https"
+    return False
+
+
+def _safe_next_path(raw: str | None) -> str:
+    """Only a local path may be used as the post-login destination."""
+    if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
+        return "/"
+    if any(ord(char) < 32 for char in raw):
+        return "/"
+    return raw
+
+
+def _basic_admin_auth(request: Request) -> bool:
     """Return True when the request presents valid admin basic-auth credentials.
 
-    Successful Basic-auth headers are cached briefly so dashboard polling does
-    not run PBKDF2 on every request. Failed attempts are throttled per source IP.
+    Successful Basic-auth headers are cached briefly so API polling does not run
+    PBKDF2 on every request. Failed attempts are throttled per source IP.
     """
-    credentials = _admin_credentials()
-    if not credentials:
+    if not _admin_credentials():
         return False
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Basic "):
@@ -249,17 +321,7 @@ def admin_auth(request: Request) -> bool:
     except (IndexError, ValueError):
         _record_auth_failure(_throttle_key(ip))
         return False
-    expected_user, expected_password, salt = credentials
-    user_ok = secrets.compare_digest(user.encode("utf-8"), expected_user.encode("utf-8"))
-    if not user_ok:
-        _record_auth_failure(_throttle_key(ip))
-        return False
-    if salt is None:
-        pass_ok = secrets.compare_digest(password.encode("utf-8"), expected_password.encode("utf-8"))
-    else:
-        candidate = _password_hash(password, bytes.fromhex(salt))
-        pass_ok = hmac.compare_digest(candidate, expected_password)
-    if not pass_ok:
+    if not _verify_admin_credentials(user, password):
         _record_auth_failure(_throttle_key(ip))
         return False
     _clear_auth_failures(_throttle_key(ip))
@@ -267,12 +329,26 @@ def admin_auth(request: Request) -> bool:
     return True
 
 
-def dashboard_auth_error() -> HTMLResponse:
-    """Challenge the browser for configured dashboard credentials."""
-    return HTMLResponse(
-        "<h1>Authentication required</h1><p>Sign in with your dashboard admin account.</p>",
-        status_code=401,
-        headers={"WWW-Authenticate": 'Basic realm="Daygle Dashboard", charset="UTF-8"'},
+def admin_auth(request: Request) -> bool:
+    """True for a signed-in session, or valid Basic credentials.
+
+    A session cookie is accepted only for same-origin requests, so a cross-site
+    request cannot drive admin actions with a borrowed cookie.
+    """
+    if session_admin(request):
+        return request.method in SAFE_METHODS or not _from_other_site(request)
+    return _basic_admin_auth(request)
+
+
+def login_redirect(request: Request) -> RedirectResponse:
+    """Send an unauthenticated browser to the sign-in form."""
+    target = request.url.path
+    if request.url.query:
+        target += "?" + request.url.query
+    return RedirectResponse(
+        "/login?next=" + quote(target, safe=""),
+        status_code=303,
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
     )
 
 
@@ -285,11 +361,10 @@ def json_error(
 
 
 def api_auth_error() -> Response:
-    return json_error(
-        401,
-        "dashboard authentication required",
-        {"WWW-Authenticate": 'Basic realm="Daygle Dashboard", charset="UTF-8"'},
-    )
+    # No Basic challenge: the dashboard uses a sign-in page, and a challenge
+    # here would make browsers pop a credential prompt on a failed background
+    # fetch. API clients can still send Basic credentials explicitly.
+    return json_error(401, "dashboard authentication required")
 
 
 def _admin_guard(request: Request) -> JSONResponse | None:
@@ -304,6 +379,19 @@ def _admin_guard(request: Request) -> JSONResponse | None:
 def dashboard_requires_auth(request: Request) -> bool:
     """Configured deployments protect dashboard data; empty legacy installs remain public."""
     return admin_enabled() and not admin_auth(request)
+
+
+def setup_available() -> bool:
+    """True while the install has no dashboard account to sign in with.
+
+    Unlike setup_required(), this also covers databases upgraded from before
+    the setup feature: they stay reachable without a login, but the operator
+    can create an account through the one-time setup link instead of editing
+    environment variables.
+    """
+    if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
+        return False
+    return db.admin_credentials() is None
 
 
 def setup_response() -> RedirectResponse:
@@ -334,8 +422,15 @@ CSP_TEMPLATE = (
     "img-src 'self' data:; "
     "connect-src 'self'; "
     "base-uri 'none'; "
-    "form-action 'none'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'"
+)
+
+# The sign-in and setup pages are static forms with no scripts, so they get a
+# tighter policy than the dashboard.
+FORM_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+    "base-uri 'none'; frame-ancestors 'none'"
 )
 
 
@@ -386,9 +481,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     db.init_db()
-    if setup_required():
+    if setup_available():
         log.warning(
-            "Initial admin setup required. Read the one-time token from %s "
+            "Dashboard account setup is available. Read the one-time token from %s "
             "(mode 0600) and open /setup?key=... from a trusted network. "
             "The token expires after %d minutes.",
             db.setup_token_path(),
@@ -467,21 +562,23 @@ def valid_setup_token(request: Request) -> bool:
 @app.get("/setup", response_class=HTMLResponse)
 def setup_page(request: Request) -> Any:
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
-    if not setup_required():
+    if not setup_available():
         return RedirectResponse("/", status_code=303)
     if not valid_setup_token(request):
         headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
         return HTMLResponse("This installation requires its first-run setup link.", status_code=404, headers=headers)
     return HTMLResponse(
         templates.get_template("setup.html").render(error=None, setup_key=db.setup_token()),
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"},
+        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
     )
 
 
 @app.post("/setup", response_class=HTMLResponse)
 async def setup_admin(request: Request) -> Any:
+    if _from_other_site(request):
+        return PlainTextResponse("Cross-site requests are not accepted here.", status_code=403)
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
-    if not setup_required():
+    if not setup_available():
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         return HTMLResponse("Invalid setup form.", status_code=415, headers={"Cache-Control": "no-store"})
@@ -509,7 +606,7 @@ async def setup_admin(request: Request) -> Any:
         return HTMLResponse(
             templates.get_template("setup.html").render(error=error, setup_key=submitted_token),
             status_code=400,
-            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"},
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
         )
 
     salt = secrets.token_bytes(16)
@@ -519,12 +616,123 @@ async def setup_admin(request: Request) -> Any:
     return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
+def login_page(
+    request: Request,
+    *,
+    error: str | None = None,
+    username: str = "",
+    next_path: str = "/",
+    status_code: int = 200,
+) -> HTMLResponse:
+    html = templates.get_template("login.html").render(
+        error=error,
+        username=username,
+        next_path=next_path,
+        setup_available=setup_available(),
+    )
+    return HTMLResponse(
+        html,
+        status_code=status_code,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": FORM_CSP,
+        },
+    )
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_form(request: Request) -> Any:
+    if setup_required():
+        return setup_response()
+    if admin_auth(request):
+        return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
+    return login_page(request, next_path=_safe_next_path(request.query_params.get("next")))
+
+
+@app.post("/login", response_class=HTMLResponse)
+async def login_submit(request: Request) -> Any:
+    if _from_other_site(request):
+        return login_page(
+            request,
+            error="Sign-in requests must come from this dashboard.",
+            status_code=403,
+        )
+    if setup_required():
+        return setup_response()
+    if not admin_enabled():
+        return login_page(
+            request,
+            error="No dashboard account exists yet. Create one from the setup link first.",
+            status_code=409,
+        )
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+        return login_page(request, error="Invalid sign-in form.", status_code=415)
+    body = await request.body()
+    if len(body) > 4096:
+        return login_page(request, error="Sign-in form is too large.", status_code=413)
+    values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
+    username = values.get("username", [""])[0].strip()
+    password = values.get("password", [""])[0]
+    next_path = _safe_next_path(values.get("next", ["/"])[0])
+    throttle_key = _throttle_key(_client_ip(request))
+    try:
+        _check_throttle(throttle_key)
+    except AuthThrottled:
+        return login_page(
+            request,
+            error="Too many failed sign-in attempts. Try again later.",
+            username=username,
+            next_path=next_path,
+            status_code=429,
+        )
+    if not _verify_admin_credentials(username, password):
+        _record_auth_failure(throttle_key)
+        return login_page(
+            request,
+            error="That username or password is not correct.",
+            username=username,
+            next_path=next_path,
+            status_code=401,
+        )
+    _clear_auth_failures(throttle_key)
+    token = secrets.token_urlsafe(32)
+    db.create_admin_session(_hash_session_token(token), username, config.SESSION_TTL_HOURS)
+    response = RedirectResponse(next_path, status_code=303)
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        token,
+        max_age=config.SESSION_TTL_HOURS * 3600,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.post("/logout")
+def logout(request: Request) -> Response:
+    if _from_other_site(request):
+        return PlainTextResponse("Cross-site requests are not accepted here.", status_code=403)
+    token = _session_token(request)
+    if token:
+        db.delete_admin_session(_hash_session_token(token))
+    response = RedirectResponse("/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> Any:
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
-        return dashboard_auth_error()
+        return login_redirect(request)
     nonce = secrets.token_urlsafe(16)
     stats = db.get_summary()
     admin = admin_enabled()
@@ -573,7 +781,7 @@ def blocklist(request: Request) -> Any:
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
-        return api_auth_error()
+        return login_redirect(request)
     return PlainTextResponse(db.blocklist_text())
 
 
@@ -707,7 +915,7 @@ def export_csv(request: Request) -> Any:
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
-        return api_auth_error()
+        return login_redirect(request)
     return StreamingResponse(
         db.iter_events_csv(),
         media_type="text/csv",

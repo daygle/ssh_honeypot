@@ -97,8 +97,8 @@ docker compose build && docker compose up -d
 
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
-3. On the first run, read the one-time setup token from the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`) and open `http://your-server:8080/setup?key=<token>` from a trusted network. The file is mode 0600 and the token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default); restart the app to issue a fresh one. Create the admin account there before using the dashboard. Use HTTPS if accessing the setup page remotely.
-4. After setup, sign in at `http://your-server:8080`; for the IP list use `http://your-server:8080/ssh-blocklist.txt`.
+3. On the first run, read the one-time setup token from the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`) and open `http://your-server:8080/setup?key=<token>` from a trusted network. The file is mode 0600 and the token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default); restart the app to issue a fresh one. Create the admin account there before exposing the dashboard. The same link is issued on an existing install that has no dashboard account yet (for example a database created before this feature), so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top bar to end the session. For the IP list use `http://your-server:8080/ssh-blocklist.txt`.
 
 ## Development
 
@@ -129,8 +129,8 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `DATA_DIR` | `/data` in Docker, `./data` otherwise | Where SQLite + host key are stored |
 | `DB_PATH` | `$DATA_DIR/honeypot.db` | SQLite database file |
 | `HOST_KEY_PATH` | `$DATA_DIR/host_key` | Decoy SSH host key (generated on first start) |
-| `WEB_ADMIN_USER` | unset | Enables dashboard login and authenticated record deletion/purge |
-| `WEB_ADMIN_PASS` | unset | Password for the dashboard account; use a long, unique password |
+| `WEB_ADMIN_USER` | unset | Optional fallback account that skips first-run setup; also accepted for API Basic auth |
+| `WEB_ADMIN_PASS` | unset | Password for that fallback account; use a long, unique password |
 | `DATE_FORMAT` | `%Y-%m-%d %H:%M:%S %Z` | Default date/time display format |
 | `RELATIVE_FORMAT` | `compact` | Default relative-time style: `compact` or `verbose` |
 | `SETUP_TOKEN_TTL_MINUTES` | `1440` | How long the one-time setup link stays valid |
@@ -138,6 +138,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `AUTH_FAILURE_LIMIT` | `10` | Failed dashboard logins per source IP before `429` |
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
 | `AUTH_CACHE_SECONDS` | `60` | Cache lifetime for successful Basic-auth headers |
+| `SESSION_TTL_HOURS` | `12` | How long a dashboard sign-in lasts before the session expires |
 | `RETENTION_AUTO_PURGE` | `1` | Enforce the retention window and disk guard in the background (upgraded databases default to a 0-day window until configured) |
 | `RETENTION_CHECK_MINUTES` | `60` | Background retention interval |
 | `DB_MAX_MB` | `1024` | Delete oldest events above this database size (0 disables) |
@@ -153,12 +154,17 @@ On a fresh install, open the first-run setup link printed in the app logs and
 create the admin username and password in its one-time setup form. Passwords
 are stored as salted PBKDF2 hashes. Keep the initial setup link private and use
 HTTPS or a trusted private network while creating the account. Databases from
-before this setup feature keep their current access settings. For Docker
-Compose, you can alternatively provide `WEB_ADMIN_USER` and `WEB_ADMIN_PASS`
-in the environment before `docker compose up -d`; configured credentials skip setup.
+before this setup feature keep their current access settings and are also handed
+a one-time setup link, so an account can be created whenever you are ready. For
+Docker Compose, you can alternatively provide `WEB_ADMIN_USER` and
+`WEB_ADMIN_PASS` in the environment before `docker compose up -d`; configured
+credentials skip setup.
 
-After setup, the dashboard, stats, IP feed, and CSV export require the same
-HTTP Basic login; the browser prompts for the configured credentials.
+After setup, the dashboard, stats, IP feed, and CSV export require signing in
+at `/login` with that account. The browser holds an HttpOnly session cookie
+(SameSite=Lax, `Secure` when served over HTTPS) that expires after
+`SESSION_TTL_HOURS`; **Sign out** in the top bar deletes the server-side
+session. API clients can keep using HTTP Basic auth with the same credentials.
 Individual events, all events for an IP, and the complete event history can
 then be deleted from the dashboard. The retention window — how many days to keep
 events before they become purge candidates — is configured in the dashboard

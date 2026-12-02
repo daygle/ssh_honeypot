@@ -102,14 +102,15 @@ def test_settings_initialize_without_js_errors(dashboard):
     errors: list[str] = []
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        context = browser.new_context(
-            http_credentials={"username": USER, "password": PASSWORD},
-            timezone_id="UTC",
-        )
+        context = browser.new_context(timezone_id="UTC")
         try:
             page = context.new_page()
             page.on("pageerror", lambda exc: errors.append(str(exc)))
-            page.goto(dashboard, wait_until="load")
+            page.goto(dashboard + "/login", wait_until="load")
+            page.fill("#username", USER)
+            page.fill("#password", PASSWORD)
+            page.click("button[type=submit]")
+            page.wait_for_url(dashboard + "/")
             try:
                 page.wait_for_function(
                     "document.querySelectorAll('#timezone-select option').length > 1",
@@ -121,12 +122,49 @@ def test_settings_initialize_without_js_errors(dashboard):
             page.click("#settings-toggle")
             assert page.locator("#settings-panel").is_visible()
             assert page.locator("#timezone-select option").count() > 1
+            assert page.locator("form.signout button").is_visible()
 
             clock = page.locator("#utc-clock").inner_text().strip()
             assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC", clock), (
                 f"clock not formatted: {clock!r}; JS errors: {errors}"
             )
             assert errors == []
+
+            # Signing out returns to the sign-in page and ends the session.
+            page.click("form.signout button")
+            page.wait_for_url(dashboard + "/login")
+            assert page.locator("h1").inner_text().strip() == "Sign in"
+            page.goto(dashboard + "/", wait_until="load")
+            page.wait_for_url(dashboard + "/login?next=%2F")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_sign_in_page_reports_a_wrong_password(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            page.goto(dashboard + "/login", wait_until="load")
+            assert page.locator("h1").inner_text().strip() == "Sign in"
+            assert page.locator("#username").is_visible()
+            assert page.locator("#password").is_visible()
+            assert page.locator("#password").get_attribute("type") == "password"
+
+            page.fill("#username", USER)
+            page.fill("#password", "definitely-not-the-password")
+            page.click("button[type=submit]")
+            page.wait_for_selector(".error")
+            assert "not correct" in page.locator(".error").inner_text()
+            assert [cookie["name"] for cookie in context.cookies()] == []
+
+            # The username is kept so the reader only retypes the password.
+            assert page.input_value("#username") == USER
+            assert page.input_value("#password") == ""
         finally:
             context.close()
             browser.close()

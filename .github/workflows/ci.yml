@@ -106,7 +106,7 @@ jobs:
             --data "username=admin&password=adminadminadmin1&password_confirm=adminadminadmin1&setup_key=$SETUP_KEY" \
             http://127.0.0.1:8080/setup
 
-          # After setup the dashboard is protected by HTTP Basic auth.
+          # After setup the dashboard requires sign-in; curl uses HTTP Basic auth.
           curl --fail --silent --user admin:adminadminadmin1 http://127.0.0.1:8080/ | grep --quiet "Daygle SSH Honeypot"
           curl --fail --silent --user admin:adminadminadmin1 http://127.0.0.1:8080/ssh-blocklist.txt > /dev/null
 

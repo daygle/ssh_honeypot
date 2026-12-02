@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Signed-in dashboard sessions. Only the SHA-256 of each cookie value is stored,
+-- so a copy of the database cannot be replayed as a login.
+CREATE TABLE IF NOT EXISTS admin_sessions (
+    token_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created TEXT NOT NULL,
+    expires TEXT NOT NULL
+);
 -- Superseded by the covering indexes below.
 DROP INDEX IF EXISTS idx_events_ip;
 -- Covers age-based retention and "older than" counts.
@@ -283,10 +291,12 @@ def init_db() -> None:
             "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('admin_setup', ?)",
             ("complete" if legacy_install else "required",),
         )
-        state = conn.execute(
-            "SELECT value FROM app_settings WHERE key = 'admin_setup'"
-        ).fetchone()
-        if state and state["value"] == "required":
+        # The one-time setup link exists while the install has no dashboard
+        # account at all: a fresh database, or a database upgraded from before
+        # the setup feature that never had credentials. Environment-provided
+        # credentials or a stored account mean setup is already done.
+        env_credentials = bool(config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS)
+        if not env_credentials and not _stored_admin_credentials(conn):
             token = setup_token()
             created = _setup_token_created()
             if not token or _setup_token_expired(created):
@@ -320,12 +330,21 @@ def init_db() -> None:
                 ("0" if existing_install else str(DEFAULT_RETENTION_DAYS),),
             )
     conn.executescript(SCHEMA)
+    purge_expired_admin_sessions()
     _write_setup_token_file(token)
 
 
 def admin_setup_required() -> bool:
     row = _connect().execute("SELECT value FROM app_settings WHERE key = 'admin_setup'").fetchone()
     return bool(row and row["value"] == "required")
+
+
+def _stored_admin_credentials(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT COUNT(*) AS found FROM app_settings "
+        "WHERE key IN ('admin_username', 'admin_salt', 'admin_password_hash')"
+    ).fetchone()
+    return bool(row and row["found"] == 3)
 
 
 def admin_credentials() -> dict[str, str] | None:
@@ -364,9 +383,14 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
         created = conn.execute(
             "SELECT value FROM app_settings WHERE key = ?", (SETUP_TOKEN_CREATED_KEY,)
         ).fetchone()
+        # Setup is open for a fresh install ("required") and for an upgraded
+        # database that never had an account ("complete" with no credentials).
+        setup_open = bool(state) and (
+            state["value"] == "required"
+            or (state["value"] == "complete" and not _stored_admin_credentials(conn))
+        )
         if (
-            not state
-            or state["value"] != "required"
+            not setup_open
             or not stored_token
             or not secrets.compare_digest(stored_token["value"].encode("utf-8"), token.encode("utf-8"))
             or _setup_token_expired(created["value"] if created else None)
@@ -391,6 +415,44 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
     except Exception:
         conn.rollback()
         raise
+
+
+# Dashboard sessions --------------------------------------------------------
+
+def create_admin_session(token_hash: str, username: str, ttl_hours: int) -> None:
+    """Record a signed-in session; only the hash of the cookie value is stored."""
+    # Sign-in is the natural moment to drop sessions nobody can use any more,
+    # so the table cannot grow for the lifetime of the deployment.
+    purge_expired_admin_sessions()
+    now = datetime.now(UTC)
+    expires = now + timedelta(hours=ttl_hours)
+    with _connect() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO admin_sessions (token_hash, username, created, expires)"
+            " VALUES (?, ?, ?, ?)",
+            (token_hash, username, _fmt(now), _fmt(expires)),
+        )
+
+
+def admin_session_username(token_hash: str) -> str | None:
+    """Username for a live session, or None when it is missing or expired."""
+    row = _connect().execute(
+        "SELECT username FROM admin_sessions WHERE token_hash = ? AND expires > ?",
+        (token_hash, now_iso()),
+    ).fetchone()
+    return row["username"] if row else None
+
+
+def delete_admin_session(token_hash: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM admin_sessions WHERE token_hash = ?", (token_hash,))
+
+
+def purge_expired_admin_sessions() -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM admin_sessions WHERE expires <= ?", (now_iso(),)
+        ).rowcount
 
 
 def _fmt(dt: datetime) -> str:

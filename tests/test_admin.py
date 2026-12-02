@@ -1,7 +1,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import config, db
+from app import config, db, web
 from app.web import app
 
 
@@ -105,7 +105,8 @@ class TestFirstRunAdminSetup:
             assert stored["password_hash"] != password
             assert password not in str(stored)
 
-            assert c.get("/", follow_redirects=False).status_code == 401
+            assert c.get("/", follow_redirects=False).status_code == 303
+            assert c.get("/", follow_redirects=False).headers["location"].startswith("/login")
             assert c.get("/api/stats").status_code == 401
             assert c.get("/api/stats", auth=("owner", password)).status_code == 200
             assert c.get("/", auth=("owner", password)).status_code == 200
@@ -148,16 +149,23 @@ class TestFirstRunAdminSetup:
 
 
 class TestAdminAuthGate:
-    def test_dashboard_prompts_for_login_and_protects_data_routes(self, admin_client):
+    def test_dashboard_redirects_to_sign_in_and_protects_data_routes(self, admin_client):
         c, user, password = admin_client
-        page = c.get("/")
-        assert page.status_code == 401
-        assert page.headers["www-authenticate"].startswith("Basic realm=")
-        assert "Authentication required" in page.text
+        page = c.get("/", follow_redirects=False)
+        assert page.status_code == 303
+        assert page.headers["location"].startswith("/login")
+
+        login = c.get("/login")
+        assert login.status_code == 200
+        assert 'action="/login"' in login.text
+        assert 'name="username"' in login.text
+        assert 'name="password"' in login.text
+        assert "no dashboard account yet" not in login.text.lower()
+
         assert c.get("/api/stats").status_code == 401
         assert c.get("/api/ips").status_code == 401
-        assert c.get("/ssh-blocklist.txt").status_code == 401
-        assert c.get("/export.csv").status_code == 401
+        assert c.get("/ssh-blocklist.txt", follow_redirects=False).status_code == 303
+        assert c.get("/export.csv", follow_redirects=False).status_code == 303
         assert c.request("DELETE", "/api/events/all").status_code == 401
 
         authenticated = c.get("/", headers=_basic_auth(user, password))
@@ -211,6 +219,190 @@ class TestAdminAuthGate:
         finally:
             config.WEB_ADMIN_USER = ""
             config.WEB_ADMIN_PASS = ""
+
+
+class TestLoginSessions:
+    def test_sign_in_sets_a_session_cookie_and_sign_out_ends_it(self, admin_client):
+        c, user, password = admin_client
+        signed_in = c.post(
+            "/login",
+            data={"username": user, "password": password},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
+        assert signed_in.headers["location"] == "/"
+        cookie = signed_in.headers["set-cookie"]
+        assert cookie.startswith(web.SESSION_COOKIE_NAME + "=")
+        assert "HttpOnly" in cookie
+        assert "samesite=lax" in cookie.lower()
+
+        dashboard = c.get("/")
+        assert dashboard.status_code == 200
+        assert "Sign out" in dashboard.text
+        assert c.get("/api/stats").status_code == 200
+
+        signed_out = c.post("/logout", follow_redirects=False)
+        assert signed_out.status_code == 303
+        assert signed_out.headers["location"] == "/login"
+        assert c.get("/", follow_redirects=False).status_code == 303
+        assert c.get("/api/stats").status_code == 401
+
+    def test_wrong_password_is_rejected_without_a_session(self, admin_client):
+        c, *_ = admin_client
+        res = c.post(
+            "/login",
+            data={"username": "admin", "password": "wrong"},
+            follow_redirects=False,
+        )
+        assert res.status_code == 401
+        assert "not correct" in res.text
+        assert "set-cookie" not in res.headers
+        assert c.get("/", follow_redirects=False).status_code == 303
+
+    def test_next_path_cannot_leave_the_site(self, admin_client):
+        c, user, password = admin_client
+        evil = c.post(
+            "/login",
+            data={"username": user, "password": password, "next": "//evil.example/x"},
+            follow_redirects=False,
+        )
+        assert evil.headers["location"] == "/"
+        local = c.post(
+            "/login",
+            data={"username": user, "password": password, "next": "/activity?x=1"},
+            follow_redirects=False,
+        )
+        assert local.headers["location"] == "/activity?x=1"
+
+    def test_expired_session_is_rejected(self, admin_client):
+        c, user, password = admin_client
+        assert c.post(
+            "/login",
+            data={"username": user, "password": password},
+            follow_redirects=False,
+        ).status_code == 303
+        with db._connect() as conn:
+            conn.execute("UPDATE admin_sessions SET expires = '2020-01-01T00:00:00Z'")
+        assert c.get("/", follow_redirects=False).status_code == 303
+        assert c.get("/api/stats").status_code == 401
+
+    def test_cross_site_requests_cannot_use_a_session(self, admin_client):
+        c, user, password = admin_client
+        assert c.post(
+            "/login",
+            data={"username": user, "password": password},
+            follow_redirects=False,
+        ).status_code == 303
+        assert c.get("/", follow_redirects=False).status_code == 200
+
+        # Another site cannot end the session or drive an admin endpoint.
+        cross_site = {"Sec-Fetch-Site": "cross-site"}
+        assert c.post("/logout", headers=cross_site, follow_redirects=False).status_code == 403
+        assert c.get("/", follow_redirects=False).status_code == 200
+        purge = c.request("DELETE", "/api/events/all", headers=cross_site)
+        assert purge.status_code == 401
+
+        # The same requests from this site still work.
+        same_origin = {"Sec-Fetch-Site": "same-origin"}
+        assert c.request("DELETE", "/api/events/all", headers=same_origin).status_code == 200
+
+    def test_cross_site_sign_in_is_refused(self, admin_client):
+        c, user, password = admin_client
+        res = c.post(
+            "/login",
+            data={"username": user, "password": password},
+            headers={"Sec-Fetch-Site": "cross-site"},
+            follow_redirects=False,
+        )
+        assert res.status_code == 403
+        assert "set-cookie" not in res.headers
+        assert c.get("/", follow_redirects=False).status_code == 303
+
+    def test_malformed_stored_salt_is_rejected_without_a_server_error(self, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        with db._connect() as conn:
+            conn.executemany(
+                "INSERT INTO app_settings (key, value) VALUES (?, ?)",
+                [
+                    ("admin_username", "owner"),
+                    ("admin_salt", "not-hex"),
+                    ("admin_password_hash", "0" * 64),
+                ],
+            )
+        with TestClient(app) as c:
+            res = c.post(
+                "/login",
+                data={"username": "owner", "password": "whatever-it-is"},
+                follow_redirects=False,
+            )
+            assert res.status_code == 401
+            assert c.get("/", follow_redirects=False).status_code == 303
+
+    def test_sign_in_requires_a_configured_account(self):
+        config.WEB_ADMIN_USER = ""
+        config.WEB_ADMIN_PASS = ""
+        try:
+            with TestClient(app) as c:
+                page = c.get("/login")
+                assert page.status_code == 200
+                assert "no dashboard account yet" in page.text.lower()
+                blocked = c.post("/login", data={"username": "x", "password": "y"})
+                assert blocked.status_code == 409
+                assert "No dashboard account exists yet" in blocked.text
+        finally:
+            config.WEB_ADMIN_USER = ""
+            config.WEB_ADMIN_PASS = ""
+
+
+class TestExistingInstallSetup:
+    def test_database_without_an_account_gets_a_setup_link(self, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        with db._connect() as conn:
+            conn.execute("DELETE FROM app_settings")
+            conn.execute("INSERT INTO app_settings (key, value) VALUES ('admin_setup', 'complete')")
+        db.init_db()
+
+        token = db.setup_token()
+        assert token
+        assert db.setup_token_path().read_text(encoding="utf-8").strip() == token
+        assert db.validate_setup_token(token)
+        # The upgraded install is not pushed back through first-run setup.
+        assert not db.admin_setup_required()
+
+        password = "a-long-existing-install-password"
+        with TestClient(app) as c:
+            assert c.get("/", follow_redirects=False).status_code == 200
+
+            form = c.get("/setup", params={"key": token})
+            assert form.status_code == 200
+            assert "Create admin account" in form.text
+
+            created = c.post(
+                "/setup",
+                data={
+                    "username": "owner",
+                    "password": password,
+                    "password_confirm": password,
+                    "setup_key": token,
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+            assert db.admin_credentials()["username"] == "owner"
+
+            # The dashboard now requires signing in, and the new account works.
+            assert c.get("/", follow_redirects=False).status_code == 303
+            assert c.post(
+                "/login",
+                data={"username": "owner", "password": password},
+                follow_redirects=False,
+            ).status_code == 303
+            assert c.get("/").status_code == 200
+
+        assert db.setup_token() is None
+        assert not db.setup_token_path().exists()
 
 
 class TestAdminDeleteEvent:
