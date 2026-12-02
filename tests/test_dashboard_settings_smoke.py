@@ -96,6 +96,23 @@ def dashboard(tmp_path_factory):
                     proc.wait()
 
 
+def _sign_in(page, base: str, errors: list[str] | None = None) -> None:
+    """Sign in and wait until the dashboard's script has wired up settings."""
+    page.goto(base + "/login", wait_until="load")
+    page.fill("#username", USER)
+    page.fill("#password", PASSWORD)
+    page.click("button[type=submit]")
+    page.wait_for_url(base + "/")
+    try:
+        page.wait_for_function(
+            "document.querySelectorAll('#timezone-select option').length > 1",
+            timeout=5000,
+        )
+    except Exception as exc:
+        detail = f"; JS errors: {errors}" if errors else ""
+        raise AssertionError(f"settings did not initialize{detail}") from exc
+
+
 def test_settings_initialize_without_js_errors(dashboard):
     from playwright.sync_api import sync_playwright
 
@@ -106,18 +123,7 @@ def test_settings_initialize_without_js_errors(dashboard):
         try:
             page = context.new_page()
             page.on("pageerror", lambda exc: errors.append(str(exc)))
-            page.goto(dashboard + "/login", wait_until="load")
-            page.fill("#username", USER)
-            page.fill("#password", PASSWORD)
-            page.click("button[type=submit]")
-            page.wait_for_url(dashboard + "/")
-            try:
-                page.wait_for_function(
-                    "document.querySelectorAll('#timezone-select option').length > 1",
-                    timeout=5000,
-                )
-            except Exception as exc:
-                raise AssertionError(f"settings did not initialize; JS errors: {errors}") from exc
+            _sign_in(page, dashboard, errors)
 
             page.click("#settings-toggle")
             assert page.locator("#settings-panel").is_visible()
@@ -149,15 +155,7 @@ def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
         context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
         try:
             page = context.new_page()
-            page.goto(dashboard + "/login", wait_until="load")
-            page.fill("#username", USER)
-            page.fill("#password", PASSWORD)
-            page.click("button[type=submit]")
-            page.wait_for_url(dashboard + "/")
-            page.wait_for_function(
-                "document.querySelectorAll('#timezone-select option').length > 1",
-                timeout=5000,
-            )
+            _sign_in(page, dashboard)
 
             opener = page.locator("#settings-open")
             opener.click()
@@ -195,15 +193,7 @@ def test_gear_shortcut_opens_drawer_and_escape_returns_focus(dashboard):
         context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
         try:
             page = context.new_page()
-            page.goto(dashboard + "/login", wait_until="load")
-            page.fill("#username", USER)
-            page.fill("#password", PASSWORD)
-            page.click("button[type=submit]")
-            page.wait_for_url(dashboard + "/")
-            page.wait_for_function(
-                "document.querySelectorAll('#timezone-select option').length > 1",
-                timeout=5000,
-            )
+            _sign_in(page, dashboard)
 
             # The gear is the only entry point on narrow screens, so it has to
             # open, trap and close the drawer exactly like the nav item does.
@@ -232,15 +222,7 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
         context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
         try:
             page = context.new_page()
-            page.goto(dashboard + "/login", wait_until="load")
-            page.fill("#username", USER)
-            page.fill("#password", PASSWORD)
-            page.click("button[type=submit]")
-            page.wait_for_url(dashboard + "/")
-            page.wait_for_function(
-                "document.querySelectorAll('#timezone-select option').length > 1",
-                timeout=5000,
-            )
+            _sign_in(page, dashboard)
 
             # Waits use locators rather than wait_for_function: the dashboard's
             # nonce-only script-src makes Chromium reject Playwright's string
@@ -250,7 +232,8 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             days_input = page.locator("#retention-days-input")
             status = page.locator("#retention-status-msg")
             days_input.wait_for()
-            assert days_input.input_value() != str(new_days)
+            original = days_input.input_value()
+            assert original != str(new_days)
 
             days_input.fill(str(new_days))
             page.click("#retention-save")
@@ -271,6 +254,17 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             page.wait_for_selector(
                 f"#retention-status-msg:has-text('Keeping events for {new_days} days')"
             )
+
+            # The server is shared by every test in this module, so put the window
+            # back rather than leaving later tests on the value this one picked.
+            days_input.fill(original)
+            page.click("#retention-save")
+            page.wait_for_selector("#retention-status-msg.ok")
+            assert days_input.input_value() == original
+            # Confirm the restore actually reached app_settings, not just the input.
+            page.reload(wait_until="load")
+            hint.wait_for()
+            assert f"older than {original} day" in hint.inner_text().lower()
         finally:
             context.close()
             browser.close()
