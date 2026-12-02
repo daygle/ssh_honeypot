@@ -67,7 +67,12 @@ class TestFirstRunAdminSetup:
             assert setup.status_code == 303
             # The token is delivered out of band, never in the redirect.
             assert setup.headers["location"] == "/setup"
-            assert c.get("/setup").status_code == 404
+            no_link = c.get("/setup")
+            assert no_link.status_code == 404
+            assert no_link.headers["cache-control"] == "no-store"
+            assert "docker compose exec daygle-ssh-honeypot cat" in no_link.text
+            assert "/setup?key=" in no_link.text
+            assert 'href="/login"' in no_link.text
             page = c.get("/setup?key=test-setup-key")
             assert page.status_code == 200
             assert page.headers["cache-control"] == "no-store"
@@ -146,6 +151,56 @@ class TestFirstRunAdminSetup:
             assert response.status_code == 400
             assert "confirmation does not match" in response.text
             assert db.admin_setup_required()
+
+
+class TestSetupNetworkExposure:
+    def test_private_client_creates_the_account_without_a_token(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        password = "a-long-private-network-password"
+        with TestClient(app, client=("192.168.1.40", 50000)) as c:
+            assert c.get("/", follow_redirects=False).status_code == 303
+            form = c.get("/setup")
+            assert form.status_code == 200
+            assert 'action="/setup"' in form.text
+            created = c.post(
+                "/setup",
+                data={
+                    "username": "owner",
+                    "password": password,
+                    "password_confirm": password,
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+        stored = db.admin_credentials()
+        assert stored["username"] == "owner"
+        assert stored["password_hash"] != password
+        assert db.setup_token() is None
+        assert not db.setup_token_path().exists()
+
+    def test_public_client_still_needs_the_token(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        with TestClient(app, client=("93.184.216.34", 50000)) as c:
+            assert c.get("/setup").status_code == 404
+            blocked = c.post(
+                "/setup",
+                data={
+                    "username": "attacker",
+                    "password": "an-attacker-password",
+                    "password_confirm": "an-attacker-password",
+                },
+            )
+            assert blocked.status_code == 404
+        assert db.admin_credentials() is None
+
+    def test_local_setup_can_be_switched_off(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", False)
+        with TestClient(app, client=("10.0.0.5", 50000)) as c:
+            assert c.get("/setup").status_code == 404
 
 
 class TestAdminAuthGate:

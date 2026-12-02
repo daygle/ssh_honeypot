@@ -31,9 +31,10 @@
   {% if setup_available %}
   <p>This install has no dashboard account yet.</p>
   <p class="notice" role="status">
-    Create the admin account from the one-time setup link. The token is in
-    <code>DATA_DIR/setup_token</code> (mode 0600) inside the container; open
-    <code>/setup?key=&lt;token&gt;</code> from a trusted network.
+    Create the admin account at <code>/setup</code> — no token is needed from
+    this machine or a private network. From a public address, use the one-time
+    token in <code>DATA_DIR/setup_token</code> (mode 0600) and open
+    <code>/setup?key=&lt;token&gt;</code>.
   </p>
   {% else %}
   <p>Use the admin account created during first-run setup.</p>

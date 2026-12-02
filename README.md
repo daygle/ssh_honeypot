@@ -97,7 +97,7 @@ docker compose build && docker compose up -d
 
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
-3. On the first run, read the one-time setup token from the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`) and open `http://your-server:8080/setup?key=<token>` from a trusted network. The file is mode 0600 and the token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default); restart the app to issue a fresh one. Create the admin account there before exposing the dashboard. The same link is issued on an existing install that has no dashboard account yet (for example a database created before this feature), so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
+3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and a restart issues a fresh one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
 4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top bar to end the session. For the IP list use `http://your-server:8080/ssh-blocklist.txt`.
 
 ## Development
@@ -134,6 +134,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `DATE_FORMAT` | `%Y-%m-%d %H:%M:%S %Z` | Default date/time display format |
 | `RELATIVE_FORMAT` | `compact` | Default relative-time style: `compact` or `verbose` |
 | `SETUP_TOKEN_TTL_MINUTES` | `1440` | How long the one-time setup link stays valid |
+| `SETUP_TRUST_LOCAL_NETWORK` | `1` | Allow first-run setup without a token from loopback/private addresses; set `0` to always require the token |
 | `STORE_CREDENTIALS` | `1` | Set `0` to store `[redacted]` instead of captured passwords/public-key fingerprints |
 | `AUTH_FAILURE_LIMIT` | `10` | Failed dashboard logins per source IP before `429` |
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
@@ -150,12 +151,13 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `API_IP_LIMIT` | `5000` | Maximum `/api/ips` page size |
 | `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For` |
 
-On a fresh install, open the first-run setup link printed in the app logs and
-create the admin username and password in its one-time setup form. Passwords
-are stored as salted PBKDF2 hashes. Keep the initial setup link private and use
-HTTPS or a trusted private network while creating the account. Databases from
-before this setup feature keep their current access settings and are also handed
-a one-time setup link, so an account can be created whenever you are ready. For
+On a fresh install, open `/setup` from the server or a private-network machine
+and create the admin username and password there; no token is needed from those
+addresses, and the form stores a salted PBKDF2 hash. From a public address the
+same form needs the one-time token in `DATA_DIR/setup_token`; keep that link
+private and use HTTPS while creating the account. Databases from before this
+setup feature keep their current access settings and are also handed a one-time
+setup token, so an account can be created whenever you are ready. For
 Docker Compose, you can alternatively provide `WEB_ADMIN_USER` and
 `WEB_ADMIN_PASS` in the environment before `docker compose up -d`; configured
 credentials skip setup.

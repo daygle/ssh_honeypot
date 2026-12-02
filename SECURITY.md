@@ -51,11 +51,14 @@ intentional:
   request arrives over HTTPS).
 - `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
   counts only, never event rows. Restrict them at the proxy if needed.
-- The one-time setup token is written to `DATA_DIR/setup_token` with mode 0600,
-  expires after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or
-  included in redirects. Read it from the file to open the setup form. It is
-  issued whenever the install has no dashboard account, including databases
-  upgraded from before the setup feature.
+- First-run setup is open without a token only to loopback, private and
+  link-local client addresses (resolved through `TRUSTED_PROXIES` when set), so
+  the first visitor from the internet cannot claim the account; set
+  `SETUP_TRUST_LOCAL_NETWORK=0` to require the token from every address. The
+  token itself is written to `DATA_DIR/setup_token` with mode 0600, expires
+  after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or included in
+  redirects. It is issued whenever the install has no dashboard account,
+  including databases upgraded from before the setup feature.
 - The container is deliberately hardened: unprivileged user, read-only
   filesystem, dropped capabilities and `no-new-privileges`.
 

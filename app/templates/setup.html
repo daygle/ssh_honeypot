@@ -26,7 +26,7 @@
 <main>
   <span class="eyebrow">Daygle · First run</span>
   <h1>Set up your admin account</h1>
-  <p>Create the username and password used to sign in and manage captured records. This setup is available only once for a new installation.</p>
+  <p>Create the username and password used to sign in and manage captured records. This form is available only while no admin account exists.</p>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
   <form method="post" action="/setup" autocomplete="on">
     <input type="hidden" name="setup_key" value="{{ setup_key }}">

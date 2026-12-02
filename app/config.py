@@ -69,6 +69,12 @@ SESSION_TTL_HOURS = max(1, _int("SESSION_TTL_HOURS", 12))
 # The one-time setup token expires after this many minutes. The token is also
 # written to DATA_DIR/setup_token (mode 0600) so it is not printed in logs.
 SETUP_TOKEN_TTL_MINUTES = max(1, _int("SETUP_TOKEN_TTL_MINUTES", 1440))
+# First-run setup is open without a token to loopback, private and link-local
+# clients, so a new install creates its admin account straight from /setup and
+# stores only a salted hash. Public clients still need the one-time token, which
+# keeps the first internet visitor from claiming the account. Set to 0 to
+# require the token from every address.
+SETUP_TRUST_LOCAL_NETWORK = _flag("SETUP_TRUST_LOCAL_NETWORK", True)
 
 # Storage growth ------------------------------------------------------------
 # Automatic retention enforcement and a last-resort disk guard. Age retention

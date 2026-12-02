@@ -369,8 +369,19 @@ def setup_token() -> str | None:
     return row["value"] if row and row["value"] else None
 
 
-def complete_admin_setup(username: str, salt: str, password_hash: str, token: str) -> bool:
-    """Store the initial admin account once; concurrent setup requests cannot replace it."""
+def complete_admin_setup(
+    username: str,
+    salt: str,
+    password_hash: str,
+    token: str,
+    *,
+    require_token: bool = True,
+) -> bool:
+    """Store the initial admin account once; concurrent setup requests cannot replace it.
+
+    ``require_token`` is False only when the caller already established that the
+    request came from the local machine or a private network.
+    """
     conn = _connect()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -389,12 +400,14 @@ def complete_admin_setup(username: str, salt: str, password_hash: str, token: st
             state["value"] == "required"
             or (state["value"] == "complete" and not _stored_admin_credentials(conn))
         )
-        if (
-            not setup_open
-            or not stored_token
-            or not secrets.compare_digest(stored_token["value"].encode("utf-8"), token.encode("utf-8"))
-            or _setup_token_expired(created["value"] if created else None)
-        ):
+        token_ok = not require_token or bool(
+            stored_token
+            and secrets.compare_digest(
+                stored_token["value"].encode("utf-8"), token.encode("utf-8")
+            )
+            and not _setup_token_expired(created["value"] if created else None)
+        )
+        if not setup_open or not token_ok:
             conn.rollback()
             return False
         conn.executemany(

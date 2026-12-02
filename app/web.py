@@ -559,16 +559,54 @@ def valid_setup_token(request: Request) -> bool:
     return db.validate_setup_token(request.query_params.get("key", ""))
 
 
+def _setup_without_token(request: Request) -> bool:
+    """True when this client may run first-run setup without the setup token.
+
+    Setup is open to the machine itself and to private networks so a fresh
+    install stores its admin hash straight from /setup. A public client still
+    needs the one-time token, which only somebody with host access can read.
+    """
+    if not config.SETUP_TRUST_LOCAL_NETWORK:
+        return False
+    try:
+        addr = ipaddress.ip_address(_client_ip(request).split("%", 1)[0])
+    except ValueError:
+        # An unparseable peer is not treated as local.
+        return False
+    return addr.is_private
+
+
+def setup_link_page() -> HTMLResponse:
+    """Explain how to obtain the token when /setup is opened without one.
+
+    Bare "/setup" is where a fresh install's dashboard redirects, so this page
+    has to tell the operator what to run instead of dead-ending them.
+    """
+    return HTMLResponse(
+        templates.get_template("setup_required.html").render(
+            token_path=str(db.setup_token_path()),
+            ttl_minutes=config.SETUP_TOKEN_TTL_MINUTES,
+        ),
+        status_code=404,
+        headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": FORM_CSP,
+        },
+    )
+
+
 @app.get("/setup", response_class=HTMLResponse)
 def setup_page(request: Request) -> Any:
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
     if not setup_available():
         return RedirectResponse("/", status_code=303)
-    if not valid_setup_token(request):
-        headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-        return HTMLResponse("This installation requires its first-run setup link.", status_code=404, headers=headers)
+    if not valid_setup_token(request) and not _setup_without_token(request):
+        return setup_link_page()
     return HTMLResponse(
-        templates.get_template("setup.html").render(error=None, setup_key=db.setup_token()),
+        templates.get_template("setup.html").render(
+            error=None, setup_key=db.setup_token() or ""
+        ),
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
     )
 
@@ -587,9 +625,10 @@ async def setup_admin(request: Request) -> Any:
         return HTMLResponse("Setup form is too large.", status_code=413, headers={"Cache-Control": "no-store"})
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     submitted_token = values.get("setup_key", [""])[0]
-    if not db.validate_setup_token(submitted_token):
+    token_ok = db.validate_setup_token(submitted_token)
+    if not token_ok and not _setup_without_token(request):
         _record_auth_failure(_throttle_key("setup:" + _client_ip(request)))
-        return HTMLResponse("This setup link is invalid or has expired.", status_code=404, headers={"Cache-Control": "no-store"})
+        return setup_link_page()
     username = values.get("username", [""])[0].strip()
     password = values.get("password", [""])[0]
     confirmation = values.get("password_confirm", [""])[0]
@@ -611,7 +650,9 @@ async def setup_admin(request: Request) -> Any:
 
     salt = secrets.token_bytes(16)
     password_hash = _password_hash(password, salt)
-    if not db.complete_admin_setup(username, salt.hex(), password_hash, submitted_token):
+    if not db.complete_admin_setup(
+        username, salt.hex(), password_hash, submitted_token, require_token=token_ok
+    ):
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
