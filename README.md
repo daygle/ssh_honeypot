@@ -8,7 +8,7 @@ apt-get install -y ca-certificates curl
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
 apt-get update
 apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 usermod -aG docker $USER && newgrp docker
@@ -31,9 +31,9 @@ git clone https://github.com/daygle/ssh_honeypot
 The honeypot takes host port **22**. Before starting it, move your real SSH daemon off 22 (keep your current SSH session open the whole time):
 
 ```bash
-sudo nano /etc/ssh/sshd_config      # set: Port 2222
-sudo systemctl restart ssh
-sudo ufw allow 2222/tcp             # if you use a firewall
+vi /etc/ssh/sshd_config      # set: Port 2222
+systemctl restart ssh
+ufw allow 2222/tcp             # if you use a firewall
 ssh -p 2222 youruser@your-server    # verify from a second terminal
 ```
 
@@ -299,18 +299,18 @@ for lab use.
 To apply it with nftables on the Docker host:
 
 ```bash
-sudo nft add table inet filter      # only if you do not already have one
-sudo nft add set inet filter daygle_blocklist '{ type ipv4_addr; }'
-sudo nft add rule inet filter input ip saddr @daygle_blocklist drop
+nft add table inet filter      # only if you do not already have one
+nft add set inet filter daygle_blocklist '{ type ipv4_addr; }'
+nft add rule inet filter input ip saddr @daygle_blocklist drop
 ```
 
 Then install the refresh job, which rebuilds the set every five minutes:
 
 ```bash
-sudo cp deploy/daygle-blocklist.service deploy/daygle-blocklist.timer /etc/systemd/system/
-sudo sed -i 's#/opt/ssh_honeypot#/path/to/your/checkout#' /etc/systemd/system/daygle-blocklist.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now daygle-blocklist.timer
+cp deploy/daygle-blocklist.service deploy/daygle-blocklist.timer /etc/systemd/system/
+sed -i 's#/opt/ssh_honeypot#/path/to/your/checkout#' /etc/systemd/system/daygle-blocklist.service
+systemctl daemon-reload
+systemctl enable --now daygle-blocklist.timer
 ```
 
 `deploy/blocklist-sync.sh` asks the container for the filtered list, validates
