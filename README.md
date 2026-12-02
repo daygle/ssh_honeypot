@@ -149,7 +149,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `HONEYPOT_MAX_PER_IP` | `20` | Concurrent decoy connections per source IP |
 | `DASHBOARD_IP_LIMIT` | `200` | Per-IP rows rendered on the dashboard |
 | `API_IP_LIMIT` | `5000` | Maximum `/api/ips` page size |
-| `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For` |
+| `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For`; required for first-run setup to trust the real client address |
 
 On a fresh install, open `/setup` from the server or a private-network machine
 and create the admin username and password there; no token is needed from those
@@ -226,6 +226,18 @@ auth throttling and request logs see the real client address from
 `X-Forwarded-For`; adjust it if your Docker network uses a different range. The
 base compose file still publishes `8080`, so firewall it or remove that mapping
 when using the proxy.
+
+**Always list your proxy in `TRUSTED_PROXIES`.** First-run setup trusts loopback
+and private-network clients so a new install needs no token, and it decides that
+from the client address. A proxy that forwards to the dashboard over loopback or
+a private address also sends `X-Forwarded-For`; a forwarded request from a peer
+that is not in `TRUSTED_PROXIES` is treated as an unknown origin, so `/setup`
+falls back to requiring the one-time token instead of trusting the proxy's
+address. Listing the proxy's address or network makes the real client address
+count: a public visitor needs the token, a private one does not. The dashboard
+resolves `X-Forwarded-For` itself and starts uvicorn with its own proxy-header
+handling off, so the header never sets the client address unless the peer is
+listed in `TRUSTED_PROXIES`.
 
 ### Maintenance CLI
 

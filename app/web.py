@@ -177,6 +177,23 @@ def _client_ip(request: Request) -> str:
     return peer
 
 
+def _trusted_client_ip(request: Request) -> str | None:
+    """Client address for trust decisions, or None when the origin is unknown.
+
+    Differs from _client_ip(): a request that carries X-Forwarded-For from a
+    peer outside TRUSTED_PROXIES was forwarded by something we cannot
+    attribute, so its peer address is the proxy, not the visitor. Reporting
+    that as the client would let an unlisted reverse proxy look local.
+    """
+    peer = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("x-forwarded-for", "").strip()
+    if _is_trusted_proxy(peer):
+        return _forwarded_client(forwarded) or peer
+    if forwarded:
+        return None
+    return peer
+
+
 def _auth_cache_key(request: Request) -> str:
     raw = request.headers.get("Authorization", "").encode("utf-8", "replace")
     return hashlib.sha256(raw).hexdigest()
@@ -568,10 +585,15 @@ def _setup_without_token(request: Request) -> bool:
     """
     if not config.SETUP_TRUST_LOCAL_NETWORK:
         return False
+    client = _trusted_client_ip(request)
+    if client is None:
+        # Forwarded by an unlisted proxy: the real client is not known, so do
+        # not extend the local-network shortcut to whoever it forwarded.
+        return False
     try:
-        addr = ipaddress.ip_address(_client_ip(request).split("%", 1)[0])
+        addr = ipaddress.ip_address(client.split("%", 1)[0])
     except ValueError:
-        # An unparseable peer is not treated as local.
+        # An unparseable address is not treated as local.
         return False
     return addr.is_private
 

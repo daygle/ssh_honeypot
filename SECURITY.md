@@ -54,7 +54,10 @@ intentional:
 - First-run setup is open without a token only to loopback, private and
   link-local client addresses (resolved through `TRUSTED_PROXIES` when set), so
   the first visitor from the internet cannot claim the account; set
-  `SETUP_TRUST_LOCAL_NETWORK=0` to require the token from every address. The
+  `SETUP_TRUST_LOCAL_NETWORK=0` to require the token from every address. A
+  request that carries `X-Forwarded-For` from a peer outside `TRUSTED_PROXIES`
+  is treated as an unknown origin and never as local, so a reverse proxy that is
+  not listed cannot expose the setup form. The
   token itself is written to `DATA_DIR/setup_token` with mode 0600, expires
   after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or included in
   redirects. It is issued whenever the install has no dashboard account,

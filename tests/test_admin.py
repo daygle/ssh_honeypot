@@ -195,6 +195,53 @@ class TestSetupNetworkExposure:
             assert blocked.status_code == 404
         assert db.admin_credentials() is None
 
+    def test_forwarded_request_from_an_unlisted_proxy_is_not_local(
+        self, fresh_setup, monkeypatch
+    ):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        monkeypatch.setattr(config, "TRUSTED_PROXIES", ())
+        forwarded = {"X-Forwarded-For": "192.168.1.40"}
+        # The peer is private, but the header shows the request was proxied by
+        # an address we do not trust, so the form must not open.
+        with TestClient(app, client=("192.168.1.40", 50000)) as c:
+            assert c.get("/setup", headers=forwarded).status_code == 404
+            blocked = c.post(
+                "/setup",
+                data={
+                    "username": "attacker",
+                    "password": "an-attacker-password",
+                    "password_confirm": "an-attacker-password",
+                },
+                headers=forwarded,
+            )
+            assert blocked.status_code == 404
+        assert db.admin_credentials() is None
+
+    def test_listed_proxy_resolves_the_forwarded_client(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
+        monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
+        monkeypatch.setattr(config, "TRUSTED_PROXIES", ("10.1.2.3",))
+        with TestClient(app, client=("10.1.2.3", 50000)) as c:
+            remote = c.get("/setup", headers={"X-Forwarded-For": "93.184.216.34"})
+            assert remote.status_code == 404
+            local = c.get("/setup", headers={"X-Forwarded-For": "192.168.1.9"})
+            assert local.status_code == 200
+
+    def test_the_server_does_not_resolve_forwarded_headers_by_itself(self, monkeypatch):
+        # uvicorn's default proxy handling trusts X-Forwarded-For from loopback
+        # and rewrites request.client before the app runs, which would bypass
+        # TRUSTED_PROXIES. The app resolves the header itself, so it stays off.
+        import runpy
+
+        import uvicorn
+
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: seen.update(kwargs))
+        monkeypatch.setattr(db, "shutdown_writer", lambda: None)
+        runpy.run_module("app", run_name="__main__")
+        assert seen.get("proxy_headers") is False
+
     def test_local_setup_can_be_switched_off(self, fresh_setup, monkeypatch):
         monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
         monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
