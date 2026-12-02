@@ -150,6 +150,9 @@ def test_init_db_marks_existing_events_database_as_legacy_setup_complete():
 
 
 def test_init_db_migrates_legacy_indexes():
+    # An unversioned database predates the covering indexes and may still carry
+    # the single-column one, so the baseline migration has to clean it up.
+    db._connect().execute("PRAGMA user_version = 0")
     with db._connect() as conn:
         conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ip ON events (ip)")
 

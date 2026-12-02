@@ -26,47 +26,116 @@ from . import config, metrics
 
 log = logging.getLogger("daygle.db")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT NOT NULL,
-    ip TEXT NOT NULL,
-    ip_port INTEGER,
-    event TEXT NOT NULL,
-    username TEXT,
-    detail TEXT,
-    client_version TEXT
-);
-CREATE TABLE IF NOT EXISTS app_settings (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
--- Signed-in dashboard sessions. Only the SHA-256 of each cookie value is stored,
--- so a copy of the database cannot be replayed as a login.
-CREATE TABLE IF NOT EXISTS admin_sessions (
-    token_hash TEXT PRIMARY KEY,
-    username TEXT NOT NULL,
-    created TEXT NOT NULL,
-    expires TEXT NOT NULL
-);
--- Append-only record of admin actions (retention changes, purges, password and
--- session changes) so unexplained data loss can be attributed afterwards.
-CREATE TABLE IF NOT EXISTS admin_actions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    ts TEXT NOT NULL,
-    actor TEXT NOT NULL,
-    action TEXT NOT NULL,
-    detail TEXT
-);
--- Superseded by the covering indexes below.
-DROP INDEX IF EXISTS idx_events_ip;
--- Covers age-based retention and "older than" counts.
-CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts);
--- Covers the per-IP aggregates without touching the table.
-CREATE INDEX IF NOT EXISTS idx_events_ip_event_ts ON events (ip, event, ts);
--- Covers the hourly connection histogram.
-CREATE INDEX IF NOT EXISTS idx_events_event_ts ON events (event, ts);
-"""
+# Schema versioning ----------------------------------------------------------
+# PRAGMA user_version records which migrations a database has applied. Version
+# 0 means the file predates versioning (or is brand new); both are upgraded by
+# running every migration in order. To change the schema, append a migration and
+# bump SCHEMA_VERSION - never edit a released migration, because databases that
+# already applied it will not run it again.
+SCHEMA_VERSION = 2
+
+
+def _schema_v1(conn: sqlite3.Connection) -> None:
+    """Baseline schema: event log, settings table and query indexes."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            ip TEXT NOT NULL,
+            ip_port INTEGER,
+            event TEXT NOT NULL,
+            username TEXT,
+            detail TEXT,
+            client_version TEXT
+        )
+        """
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    # Superseded by the covering indexes below.
+    conn.execute("DROP INDEX IF EXISTS idx_events_ip")
+    # Covers age-based retention and "older than" counts.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts)")
+    # Covers the per-IP aggregates without touching the table.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ip_event_ts ON events (ip, event, ts)")
+    # Covers the hourly connection histogram.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_event_ts ON events (event, ts)")
+
+
+def _schema_v2(conn: sqlite3.Connection) -> None:
+    """Dashboard sessions and the admin audit log."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS admin_sessions (
+            token_hash TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            created TEXT NOT NULL,
+            expires TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS admin_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            action TEXT NOT NULL,
+            detail TEXT
+        )
+        """
+    )
+
+
+# (version, description, apply) in ascending order. Versions are never reused,
+# reordered or skipped: the runner stops at SCHEMA_VERSION.
+MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
+    (1, "baseline events and settings schema", _schema_v1),
+    (2, "dashboard sessions and admin audit log", _schema_v2),
+)
+
+
+def schema_version(conn: sqlite3.Connection | None = None) -> int:
+    """Schema version recorded in the database (0 for unversioned files)."""
+    return int((conn or _connect()).execute("PRAGMA user_version").fetchone()[0])
+
+
+def migrate(conn: sqlite3.Connection | None = None) -> int:
+    """Apply pending migrations and return how many ran.
+
+    Each migration commits together with its version bump, so an interrupted or
+    failing upgrade leaves the database at its previous version rather than a
+    half-applied schema. A database written by a newer build is refused instead
+    of being opened under assumptions its schema may no longer satisfy.
+    """
+    target = conn or _connect()
+    current = schema_version(target)
+    if current > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"database schema version {current} is newer than this build supports "
+            f"({SCHEMA_VERSION}); upgrade the app or restore a matching backup"
+        )
+    applied = 0
+    for version, description, apply in MIGRATIONS:
+        if version <= current:
+            continue
+        log.info("applying schema migration %s: %s", version, description)
+        if target.in_transaction:
+            # Migrations need their own transaction so a failure can roll back
+            # without discarding unrelated pending work.
+            target.commit()
+        try:
+            target.execute("BEGIN IMMEDIATE")
+            apply(target)
+            target.execute(f"PRAGMA user_version = {int(version)}")
+            target.commit()
+        except Exception:
+            target.rollback()
+            raise
+        applied += 1
+    return applied
 
 TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -299,6 +368,7 @@ def init_db() -> None:
     # tables yet). Used to keep automatic retention opt-in for upgrades.
     existing_install = "events" in tables
     legacy_install = existing_install and "app_settings" not in tables
+    migrate(conn)
     token: str | None = None
     with conn:
         conn.execute("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -344,7 +414,6 @@ def init_db() -> None:
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 ("0" if existing_install else str(DEFAULT_RETENTION_DAYS),),
             )
-    conn.executescript(SCHEMA)
     purge_expired_admin_sessions()
     _write_setup_token_file(token)
 
@@ -726,6 +795,41 @@ def blocklist_text() -> str:
     return "".join(f"{r['ip']}\n" for r in rows)
 
 
+def blocklist_rows(
+    min_events: int = 1,
+    window_hours: int = 0,
+    limit: int = 10_000,
+) -> list[dict[str, Any]]:
+    """Per-IP evidence for firewall enforcement, most active first.
+
+    Only addresses with at least ``min_events`` events inside ``window_hours``
+    are returned; ``window_hours <= 0`` considers all recorded history. The
+    caller is responsible for validating the addresses before using them in
+    firewall rules - see ``app/blocklist.py``.
+    """
+    cutoff = (
+        _fmt(datetime.now(UTC) - timedelta(hours=window_hours))
+        if window_hours > 0
+        else "1970-01-01T00:00:00Z"
+    )
+    rows = _connect().execute(
+        """
+        SELECT ip,
+               COUNT(*) AS events,
+               SUM(event IN ('password', 'pubkey')) AS auth_attempts,
+               MAX(ts) AS last_seen
+        FROM events
+        WHERE ts >= ?
+        GROUP BY ip
+        HAVING COUNT(*) >= ?
+        ORDER BY events DESC, last_seen DESC
+        LIMIT ?
+        """,
+        (cutoff, max(1, min_events), max(1, limit)),
+    )
+    return [dict(row) for row in rows]
+
+
 def _csv_safe(value: Any) -> Any:
     """Neutralise spreadsheet formula injection in attacker-supplied text."""
     if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
@@ -914,18 +1018,88 @@ def backup_to(destination: Path | str) -> Path:
     return dest
 
 
+def _validate_backup(path: Path) -> None:
+    """Refuse a file that is not an intact honeypot database.
+
+    Restoring copies over the only history the deployment has, so the source is
+    checked read-only before anything is replaced: it must open as SQLite, pass
+    ``integrity_check`` and contain the events table.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    try:
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error as exc:
+        raise ValueError(f"{path} is not a readable SQLite database") from exc
+    try:
+        result = conn.execute("PRAGMA integrity_check").fetchone()
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"{path} is not a valid SQLite database") from exc
+    finally:
+        conn.close()
+    if not result or result[0] != "ok":
+        raise ValueError(f"{path} failed SQLite integrity_check")
+    if "events" not in tables:
+        raise ValueError(f"{path} does not contain honeypot tables")
+
+
 def restore_from(source: Path | str) -> None:
-    """Replace the live database from a backup. Stop the app first."""
+    """Replace the live database from a validated backup. Stop the app first."""
     src = Path(source)
     if not src.exists():
         raise FileNotFoundError(src)
     if src.resolve() == config.DB_PATH.resolve():
         raise ValueError("source and destination are the same file")
-    _local.__dict__.pop("conn", None)
+    _validate_backup(src)
+    current = _local.__dict__.pop("conn", None)
+    if current is not None:
+        current.close()
     for suffix in ("-wal", "-shm"):
         Path(str(config.DB_PATH) + suffix).unlink(missing_ok=True)
-    shutil.copy2(src, config.DB_PATH)
-    os.chmod(config.DB_PATH, 0o600)
+    # Copy beside the live file first so an interrupted copy never leaves a
+    # truncated database in place.
+    tmp = Path(str(config.DB_PATH) + ".restore.tmp")
+    try:
+        shutil.copy2(src, tmp)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, config.DB_PATH)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def prune_backups(directory: Path | str, keep: int, prefix: str = "honeypot-") -> list[Path]:
+    """Delete all but the newest ``keep`` backups in ``directory``.
+
+    Only files named with ``prefix`` are considered, so unrelated databases in
+    the same directory are left alone. ``keep <= 0`` disables pruning. Returns
+    the removed paths.
+    """
+    if keep <= 0:
+        return []
+    folder = Path(directory)
+    if not folder.is_dir():
+        return []
+    candidates: list[tuple[float, str, Path]] = []
+    for path in folder.glob(f"{prefix}*.db"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            candidates.append((path.stat().st_mtime, path.name, path))
+        except OSError:
+            continue
+    candidates.sort(reverse=True)
+    removed: list[Path] = []
+    for _, _, path in candidates[keep:]:
+        try:
+            path.unlink()
+            removed.append(path)
+        except OSError:
+            log.warning("could not remove old backup %s", path, exc_info=True)
+    return removed
 
 
 def vacuum() -> None:

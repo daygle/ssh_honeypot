@@ -74,6 +74,14 @@ intentional:
   after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or included in
   redirects. It is issued whenever the install has no dashboard account,
   including databases upgraded from before the setup feature.
+- `maintenance.py blocklist` (and `/ssh-blocklist.txt?min_events=...`) parse
+  addresses with Python's `ipaddress` and emit only globally routable IPv4, so
+  attacker-influenced rows can neither inject firewall syntax nor cause private
+  or loopback ranges to be blocked. The optional host-side sync script runs as
+  root, manages one nftables set and flushes only that set.
+- `maintenance.py restore` runs a read-only `integrity_check` and requires the
+  events table before replacing the live database, and copies the file beside it
+  before renaming, so a bad or interrupted restore cannot truncate live data.
 - The container is deliberately hardened: unprivileged user, read-only
   filesystem, dropped capabilities and `no-new-privileges`.
 

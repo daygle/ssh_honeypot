@@ -1,0 +1,14 @@
+[Unit]
+Description=Refresh the SSH honeypot nftables blocklist
+Documentation=https://github.com/daygle/ssh_honeypot
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Point this at your checkout; the compose project is resolved from it.
+Environment=COMPOSE_DIR=/opt/ssh_honeypot
+# Uncomment to tune what counts as block-worthy.
+#Environment=MIN_EVENTS=5
+#Environment=WINDOW_HOURS=24
+ExecStart=/opt/ssh_honeypot/deploy/blocklist-sync.sh
