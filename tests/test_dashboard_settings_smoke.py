@@ -321,6 +321,11 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             # Both buttons come back usable once the request finishes.
             assert save.is_enabled() is True
             assert purge.is_enabled() is True
+            # The count link into the retention card stops advertising a window
+            # that no longer applies.
+            link = page.locator("#settings-retention-link")
+            assert link.count() == 1
+            assert link.is_hidden() is True
 
             page.reload(wait_until="load")
             page.click("#settings-open")
@@ -328,6 +333,7 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             assert off.is_checked() is True
             assert days.is_disabled() is True
             assert "Retention is off" in status.inner_text()
+            assert page.locator("#settings-retention-link").is_hidden() is True
         finally:
             # Restore the window even if an assertion above failed.
             try:
@@ -341,9 +347,51 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
                     page.click("#retention-save")
                     page.wait_for_selector("#retention-status-msg.ok")
                     assert days.input_value() == original
+                    # Turning retention back on brings the count link back too.
+                    assert page.locator("#settings-retention-link").is_hidden() is False
             finally:
                 context.close()
                 browser.close()
+
+
+def test_purge_keeps_its_button_and_reenables_the_controls(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            page.on("dialog", lambda dialog: dialog.accept())
+            _sign_in(page, dashboard)
+            page.click("#settings-open")
+            save = page.locator("#retention-save")
+            purge = page.locator("#retention-purge")
+            status = page.locator("#retention-status-msg")
+            purge.wait_for()
+            assert purge.inner_text().strip() == "Purge now"
+            assert purge.is_enabled() is True
+
+            # Delay the DELETE so the in-flight state is observable.
+            page.route(
+                re.compile(r".*/api/events\?older_than_hours=\d+"),
+                lambda route: (time.sleep(1), route.continue_()),
+            )
+            purge.click()
+            page.wait_for_selector("#retention-purge:disabled", timeout=5000)
+            assert save.is_disabled() is True
+
+            page.wait_for_selector("#retention-status-msg.ok", timeout=10000)
+            assert "Purged" in status.inner_text()
+            # The button survives the request: still there, still labelled, enabled.
+            assert purge.count() == 1
+            assert purge.is_visible() is True
+            assert purge.inner_text().strip() == "Purge now"
+            assert purge.is_enabled() is True
+            assert save.is_enabled() is True
+        finally:
+            context.close()
+            browser.close()
 
 
 def test_sign_in_page_reports_a_wrong_password(dashboard):

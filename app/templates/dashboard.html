@@ -190,11 +190,12 @@
   .settings-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
   .settings-actions.disabled { opacity: .5; pointer-events: none; }
   .settings-link {
-    margin-top: .9rem; padding: 0; background: none; border: 0; cursor: pointer;
-    color: var(--sky); font: inherit; font-size: .78rem;
+    display: inline-block; margin-top: .9rem; padding: 0; background: none;
+    border: 0; cursor: pointer; color: var(--sky); font: inherit; font-size: .78rem;
     text-decoration: underline; text-underline-offset: 3px;
   }
   .settings-link:hover { color: var(--text); }
+  .settings-link[hidden] { display: none; }
   .settings-session-user { margin: .55rem 0 .1rem; font-size: .82rem; color: var(--text); }
   .settings-session-user strong { font-family: var(--mono); }
   .retention-input {
@@ -771,8 +772,8 @@
       <p class="settings-help">No dashboard account exists yet, so retention cannot be changed here.
         Open <a href="/setup">/setup</a> from this machine or a private network to create one.</p>
       {% endif %}
-      {% if retention.enabled %}
-      <a class="settings-link" href="#retention" id="settings-retention-link" style="display:inline-block">
+      {% if retention.admin_enabled %}
+      <a class="settings-link" href="#retention" id="settings-retention-link"{% if not retention.enabled %} hidden{% endif %}>
         {{ retention.older_than }} event{{ 's' if retention.older_than != 1 }} older than {{ retention.days }} day{{ 's' if retention.days != 1 }}
       </a>
       {% endif %}
@@ -1015,7 +1016,7 @@
   // Mirror the server's window into the drawer: 0 means off, and the number
   // field keeps showing the last real window so turning retention back on is
   // one untick and a save.
-  function showRetentionDays(days) {
+  function showRetentionDays(days, olderThan) {
     activeRetentionDays = days;
     if (days > 0) lastRetentionDays = days;
     const off = $('#retention-off');
@@ -1025,6 +1026,16 @@
       input.value = days > 0 ? days : lastRetentionDays;
       input.disabled = days === 0;
     }
+    // The link into the retention card is rendered by the server, so a save from
+    // the drawer has to update its count and hide it when retention is off.
+    const link = $('#settings-retention-link');
+    if (link) {
+      link.hidden = days === 0;
+      if (days > 0 && olderThan !== undefined) {
+        link.textContent = `${olderThan} event${olderThan === 1 ? '' : 's'} older than ` +
+          `${days} day${days === 1 ? '' : 's'}`;
+      }
+    }
   }
 
   async function loadRetention() {
@@ -1032,7 +1043,7 @@
       const res = await fetch('/api/retention', { cache: 'no-store' });
       if (!res.ok) throw new Error('retention fetch failed');
       const data = await res.json();
-      showRetentionDays(data.retention_days);
+      showRetentionDays(data.retention_days, data.older_than);
       if (data.enabled) {
         retentionStatusMsg(`Keeping events for ${data.retention_days} day${data.retention_days === 1 ? '' : 's'}; ` +
           `${data.older_than} event${data.older_than === 1 ? '' : 's'} older than that.`);
@@ -1069,7 +1080,7 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ retention_days: days }),
       });
-      showRetentionDays(res.retention_days);
+      showRetentionDays(res.retention_days, res.older_than);
       retentionStatusMsg(
         res.retention_days > 0
           ? `Keeping events for ${res.retention_days} day${res.retention_days === 1 ? '' : 's'}; ` +
