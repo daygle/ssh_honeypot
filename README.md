@@ -71,8 +71,10 @@ that is already built, so it keeps running the old code - and after a
 `docker compose build` picks up a new Dockerfile, changed app code or new pins.
 
 Recorded events live in the `daygle-data` volume and survive the recreate.
-Database startup creates any missing settings tables without changing existing
-event records.
+Database startup applies any pending schema migrations (tracked in SQLite's
+`PRAGMA user_version`) without changing existing event records. A database
+written by a newer build is refused rather than opened with the wrong
+assumptions; upgrade the app or restore a matching backup.
 
 Confirm the new version actually came up:
 
@@ -147,6 +149,10 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `HONEYPOT_MAX_PER_IP` | `20` | Concurrent decoy connections per source IP |
 | `DASHBOARD_IP_LIMIT` | `200` | Per-IP rows rendered on the dashboard |
 | `API_IP_LIMIT` | `5000` | Maximum `/api/ips` page size |
+| `BACKUP_KEEP` | `0` | Default `--keep` for `maintenance.py backup`: how many auto-named backups to retain (0 keeps all) |
+| `BLOCKLIST_MIN_EVENTS` | `5` | Events required inside the window before an address is listed by the firewall feed |
+| `BLOCKLIST_WINDOW_HOURS` | `24` | Window for that count (0 = all recorded history) |
+| `BLOCKLIST_MAX_IPS` | `10000` | Maximum addresses emitted by one blocklist run |
 | `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For` |
 
 On a fresh install, open the first-run setup link printed in the app logs and
@@ -202,6 +208,45 @@ Three unauthenticated probes are available for orchestration and monitoring:
 These endpoints expose aggregates only, never event rows. Restrict them at the
 reverse proxy if the dashboard is public.
 
+### Blocklist enforcement
+
+The recorded events can drive a host firewall:
+
+- `GET /ssh-blocklist.txt` returns every address ever seen. Add
+  `?min_events=5&window_hours=24` to receive only addresses that crossed a
+  threshold, which is what a firewall should consume.
+- `python -m app.maintenance blocklist` emits the same filtered list as plain
+  text (one address per line) or JSON with per-IP counts.
+
+Only globally routable IPv4 addresses are emitted. Invalid rows, IPv6 and
+private, loopback or documentation ranges are dropped before rendering, so a
+feed cannot lock you out of your own host; `--include-reserved` overrides this
+for lab use.
+
+To apply it with nftables on the Docker host:
+
+```bash
+sudo nft add table inet filter      # only if you do not already have one
+sudo nft add set inet filter daygle_blocklist '{ type ipv4_addr; }'
+sudo nft add rule inet filter input ip saddr @daygle_blocklist drop
+```
+
+Then install the refresh job, which rebuilds the set every five minutes:
+
+```bash
+sudo cp deploy/daygle-blocklist.service deploy/daygle-blocklist.timer /etc/systemd/system/
+sudo sed -i 's#/opt/ssh_honeypot#/path/to/your/checkout#' /etc/systemd/system/daygle-blocklist.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now daygle-blocklist.timer
+```
+
+`deploy/blocklist-sync.sh` asks the container for the filtered list, validates
+every line again and replaces the set in one `nft -f` transaction. It creates
+the set on first run but never adds the `drop` rule itself. Tune it with
+`MIN_EVENTS`, `WINDOW_HOURS`, `FAMILY_TABLE` and `SET_NAME` in the service file.
+Keep the threshold high enough that ordinary scanners still reach the decoy:
+blocking an address also stops collecting data from it.
+
 ### Reverse proxy with TLS
 
 Do not expose port `8080` directly. The bundled [`deploy/Caddyfile`](deploy/Caddyfile)
@@ -225,12 +270,27 @@ Run maintenance without the web server:
 
 ```bash
 python -m app.maintenance stats
-python -m app.maintenance backup --output /data/backups/honeypot.db
+python -m app.maintenance backup --keep 7
 python -m app.maintenance vacuum
 python -m app.maintenance purge --days 30 --yes
 python -m app.maintenance restore --input /data/backups/honeypot.db --yes
+python -m app.maintenance blocklist --min-events 5 --window-hours 24
 ```
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
-Backups use SQLite's online backup API and are safe while the app runs; stop the
-container before `restore`, which replaces the live database.
+Backups use SQLite's online backup API and are safe while the app runs.
+`--keep N` rotates the auto-named `honeypot-*.db` files in the destination
+directory, keeping the newest N (default keeps everything; set `BACKUP_KEEP` to
+change that). `restore` checks the source's SQLite integrity and honeypot tables
+before replacing the live database, copies beside it and renames into place, and
+re-applies pending migrations afterwards. Stop the container before `restore`
+so no other connection is holding the old file.
+
+A cron job keeps backups current, for example every six hours:
+
+```cron
+0 */6 * * * cd /path/to/checkout && docker compose exec -T daygle-ssh-honeypot python -m app.maintenance backup --keep 7
+```
+
+Copy the backups off the host as well - a backup on the same disk does not
+survive disk loss.

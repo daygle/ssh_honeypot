@@ -30,6 +30,7 @@ from fastapi.responses import (
 )
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from . import blocklist as blocklist_feed
 from . import config, db, honeypot, metrics
 
 log = logging.getLogger("daygle.web")
@@ -569,12 +570,28 @@ def api_ips(
 
 
 @app.get("/ssh-blocklist.txt")
-def blocklist(request: Request) -> Any:
+def blocklist(
+    request: Request,
+    min_events: int = Query(default=0, ge=0, le=100_000),
+    window_hours: int = Query(default=0, ge=0, le=87_600),
+    limit: int = Query(default=config.BLOCKLIST_MAX_IPS, ge=1, le=config.BLOCKLIST_MAX_IPS),
+) -> Any:
+    """Raw IP feed, or a filtered one for firewall consumption.
+
+    The default (no ``min_events``) returns every address ever seen, which is
+    useful for eyeballing but far too broad to block. Firewalls should pass
+    ``min_events`` (and optionally ``window_hours``) to receive only repeated
+    sources, with non-routable addresses removed by the same validation the
+    maintenance CLI uses.
+    """
     if setup_required():
         return setup_response()
     if dashboard_requires_auth(request):
         return api_auth_error()
-    return PlainTextResponse(db.blocklist_text())
+    if min_events <= 0:
+        return PlainTextResponse(db.blocklist_text())
+    rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
+    return PlainTextResponse(blocklist_feed.render_plain(blocklist_feed.select(rows)))
 
 
 @app.delete("/api/events")

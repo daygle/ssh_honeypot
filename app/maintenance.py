@@ -3,30 +3,39 @@
 Run these while the dashboard is stopped (or during a quiet window)::
 
     python -m app.maintenance backup
+    python -m app.maintenance backup --keep 7
     python -m app.maintenance backup --output /data/backups/honeypot.db
     python -m app.maintenance stats
     python -m app.maintenance vacuum
     python -m app.maintenance purge --days 30 --yes
     python -m app.maintenance restore --input /data/backups/honeypot.db --yes
+    python -m app.maintenance blocklist --min-events 5 --window-hours 24
 
 Backups use SQLite's online backup API, so they are consistent even while the
-app is running. ``restore`` replaces the live database and must be explicitly
-confirmed; stop the app first so no connection is holding the old file.
+app is running. ``--keep N`` rotates the auto-named backups in the destination
+directory, keeping the newest N; without it every backup is kept. ``restore``
+validates the source (SQLite integrity and honeypot tables) before replacing the
+live database and must be explicitly confirmed; stop the app first so no
+connection is holding the old file.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from . import blocklist as blocklist_feed
 from . import config, db
 
 
 def _default_backup_path() -> Path:
-    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    # Microseconds keep two backups in the same second from overwriting each
+    # other, which hourly cron jobs would otherwise do at the boundary.
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     return config.DATA_DIR / "backups" / f"honeypot-{stamp}.db"
 
 
@@ -34,7 +43,16 @@ def _cmd_backup(args: argparse.Namespace) -> int:
     dest = Path(args.output) if args.output else _default_backup_path()
     db.init_db()
     db.backup_to(dest)
-    print(json.dumps({"backup": str(dest), "bytes": dest.stat().st_size}))
+    removed = db.prune_backups(dest.parent, args.keep)
+    print(
+        json.dumps(
+            {
+                "backup": str(dest),
+                "bytes": dest.stat().st_size,
+                "pruned": [str(path) for path in removed],
+            }
+        )
+    )
     return 0
 
 
@@ -42,10 +60,51 @@ def _cmd_restore(args: argparse.Namespace) -> int:
     if not args.yes:
         print("restore replaces the live database; re-run with --yes", file=sys.stderr)
         return 2
+    try:
+        db.restore_from(Path(args.input))
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"cannot restore: {exc}", file=sys.stderr)
+        return 2
+    # Bring an older backup up to the current schema before serving it.
     db.init_db()
-    db.restore_from(Path(args.input))
-    db.init_db()
-    print(json.dumps({"restored": args.input}))
+    print(json.dumps({"restored": args.input, "schema_version": db.schema_version()}))
+    return 0
+
+
+def _cmd_blocklist(args: argparse.Namespace) -> int:
+    """Emit firewall-ready addresses that crossed the configured threshold."""
+    min_events = max(1, args.min_events)
+    window_hours = max(0, args.window_hours)
+    rows = db.blocklist_rows(
+        min_events=min_events,
+        window_hours=window_hours,
+        limit=max(1, args.limit),
+    )
+    selected = blocklist_feed.select(rows, include_reserved=args.include_reserved)
+
+    if args.format == "json":
+        text = blocklist_feed.render_json(
+            {
+                "generated_at": db.now_iso(),
+                "min_events": min_events,
+                "window_hours": window_hours,
+                "count": len(selected),
+                "skipped": len(rows) - len(selected),
+                "ips": selected,
+            }
+        )
+    else:
+        text = blocklist_feed.render_plain(selected)
+
+    if args.output:
+        path = Path(args.output)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    else:
+        sys.stdout.write(text)
     return 0
 
 
@@ -103,6 +162,12 @@ def main(argv: list[str] | None = None) -> int:
 
     backup = sub.add_parser("backup", help="write a consistent online backup")
     backup.add_argument("--output", help="destination file (default: DATA_DIR/backups/...)")
+    backup.add_argument(
+        "--keep",
+        type=int,
+        default=config.BACKUP_KEEP,
+        help="keep only the newest N auto-named backups in the destination directory (0 keeps all)",
+    )
     backup.set_defaults(handler=_cmd_backup)
 
     restore = sub.add_parser("restore", help="replace the live database from a backup")
@@ -112,6 +177,30 @@ def main(argv: list[str] | None = None) -> int:
 
     vacuum = sub.add_parser("vacuum", help="rebuild the database file and reclaim space")
     vacuum.set_defaults(handler=_cmd_vacuum)
+
+    blocklist = sub.add_parser(
+        "blocklist", help="print firewall-ready addresses seen above a threshold"
+    )
+    blocklist.add_argument("--format", choices=("plain", "json"), default="plain")
+    blocklist.add_argument(
+        "--min-events", type=int, default=config.BLOCKLIST_MIN_EVENTS, help="events required"
+    )
+    blocklist.add_argument(
+        "--window-hours",
+        type=int,
+        default=config.BLOCKLIST_WINDOW_HOURS,
+        help="only count events this recent (0 = all history)",
+    )
+    blocklist.add_argument("--limit", type=int, default=config.BLOCKLIST_MAX_IPS)
+    blocklist.add_argument(
+        "--include-reserved",
+        action="store_true",
+        help="include private/loopback/documentation IPv4 ranges (normally excluded)",
+    )
+    blocklist.add_argument(
+        "--output", help="write to this file with an atomic replace instead of stdout"
+    )
+    blocklist.set_defaults(handler=_cmd_blocklist)
 
     purge = sub.add_parser("purge", help="delete events older than N days")
     purge.add_argument("--days", type=int, required=True)
