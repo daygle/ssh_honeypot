@@ -104,9 +104,13 @@ def _sign_in(page, base: str, errors: list[str] | None = None) -> None:
     page.click("button[type=submit]")
     page.wait_for_url(base + "/")
     try:
-        page.wait_for_function(
-            "document.querySelectorAll('#timezone-select option').length > 1",
-            timeout=5000,
+        # initializePreferences() fills these options, so a second one means the
+        # settings script finished. Attached rather than visible because the
+        # drawer starts hidden, and a locator wait rather than a string predicate
+        # because the nonce-only script-src makes Chromium reject the latter as
+        # eval.
+        page.wait_for_selector(
+            "#timezone-select option:nth-child(2)", state="attached", timeout=5000
         )
     except Exception as exc:
         detail = f"; JS errors: {errors}" if errors else ""
@@ -217,6 +221,7 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
     from playwright.sync_api import sync_playwright
 
     new_days = 7
+    original: str | None = None
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
@@ -254,20 +259,28 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             page.wait_for_selector(
                 f"#retention-status-msg:has-text('Keeping events for {new_days} days')"
             )
-
-            # The server is shared by every test in this module, so put the window
-            # back rather than leaving later tests on the value this one picked.
-            days_input.fill(original)
-            page.click("#retention-save")
-            page.wait_for_selector("#retention-status-msg.ok")
-            assert days_input.input_value() == original
-            # Confirm the restore actually reached app_settings, not just the input.
-            page.reload(wait_until="load")
-            hint.wait_for()
-            assert f"older than {original} day" in hint.inner_text().lower()
         finally:
-            context.close()
-            browser.close()
+            # The smoke server is shared by every test in this module, so put the
+            # window back even when an assertion failed part way through rather
+            # than leaving the rest of the run on this test's value.
+            try:
+                if original is not None and not page.is_closed():
+                    panel = page.locator("#settings-panel")
+                    if panel.count() and not panel.is_visible():
+                        page.click("#settings-open")
+                    days = page.locator("#retention-days-input")
+                    days.fill(original)
+                    page.click("#retention-save")
+                    page.wait_for_selector("#retention-status-msg.ok")
+                    assert days.input_value() == original
+                    # Confirm the restore reached app_settings, not just the input.
+                    page.reload(wait_until="load")
+                    hint = page.locator("#retention .hint")
+                    hint.wait_for()
+                    assert f"older than {original} day" in hint.inner_text().lower()
+            finally:
+                context.close()
+                browser.close()
 
 
 def test_sign_in_page_reports_a_wrong_password(dashboard):
