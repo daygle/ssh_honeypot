@@ -141,6 +141,52 @@ def test_settings_initialize_without_js_errors(dashboard):
             browser.close()
 
 
+def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            page.goto(dashboard + "/login", wait_until="load")
+            page.fill("#username", USER)
+            page.fill("#password", PASSWORD)
+            page.click("button[type=submit]")
+            page.wait_for_url(dashboard + "/")
+            page.wait_for_function(
+                "document.querySelectorAll('#timezone-select option').length > 1",
+                timeout=5000,
+            )
+
+            opener = page.locator("#settings-open")
+            opener.click()
+            assert page.locator("#settings-panel").is_visible()
+            assert opener.get_attribute("aria-expanded") == "true"
+            # Opening the drawer moves focus into it.
+            assert page.evaluate("document.activeElement.id") == "settings-close"
+
+            # Shift+Tab from the first control wraps to the last control ...
+            page.keyboard.press("Shift+Tab")
+            assert page.evaluate(
+                "document.activeElement === document.querySelector('#settings-panel form.signout button')"
+            ) is True
+            # ... and Tab from the last control wraps back to the first, so focus
+            # never reaches the page behind the modal drawer.
+            page.keyboard.press("Tab")
+            assert page.evaluate("document.activeElement.id") == "settings-close"
+
+            page.keyboard.press("Escape")
+            assert page.locator("#settings-panel").is_hidden()
+            assert page.locator("#settings-backdrop").is_hidden()
+            assert opener.get_attribute("aria-expanded") == "false"
+            # Focus returns to the control that opened the drawer.
+            assert page.evaluate("document.activeElement.id") == "settings-open"
+        finally:
+            context.close()
+            browser.close()
+
+
 def test_sign_in_page_reports_a_wrong_password(dashboard):
     from playwright.sync_api import sync_playwright
 

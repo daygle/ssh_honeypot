@@ -704,7 +704,7 @@
 </footer>
 
 <div class="settings-backdrop" id="settings-backdrop" hidden></div>
-<aside class="settings-sheet" id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
+<aside class="settings-sheet" id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1" hidden>
   <div class="settings-head">
     <div>
       <div class="settings-eyebrow">Dashboard</div>
@@ -893,6 +893,13 @@
       else if (lastFocused && typeof lastFocused.focus === 'function') lastFocused.focus();
     }
 
+    function focusableInSheet() {
+      if (!sheet) return [];
+      const selector = 'a[href], button:not([disabled]), input:not([disabled]), ' +
+        'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      return [...sheet.querySelectorAll(selector)].filter((el) => el.offsetParent !== null);
+    }
+
     openers.forEach((el) => el.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -901,9 +908,29 @@
     closeBtn?.addEventListener('click', () => setSettingsOpen(false));
     backdrop?.addEventListener('click', () => setSettingsOpen(false));
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && sheet && !sheet.hidden) {
+      if (!sheet || sheet.hidden) return;
+      if (e.key === 'Escape') {
         e.preventDefault();
         setSettingsOpen(false);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      // The drawer is aria-modal, so keyboard focus has to stay inside it.
+      const items = focusableInSheet();
+      if (items.length === 0) {
+        e.preventDefault();
+        sheet.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey && (active === first || !sheet.contains(active))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (active === last || !sheet.contains(active))) {
+        e.preventDefault();
+        first.focus();
       }
     });
     $('#settings-retention-link')?.addEventListener('click', () => setSettingsOpen(false));
