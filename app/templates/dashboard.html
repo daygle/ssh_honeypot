@@ -172,6 +172,11 @@
   .settings-help { margin: .35rem 0 0; font-size: .78rem; color: var(--muted); }
   .settings-field { margin-top: .8rem; }
   .settings-field label { display: block; margin-bottom: .3rem; font-size: .8rem; color: var(--text); }
+  .settings-check {
+    display: flex; align-items: center; gap: .5rem; margin-top: .8rem;
+    font-size: .8rem; color: var(--text); cursor: pointer;
+  }
+  .settings-check input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--sky); cursor: pointer; }
   .settings-control {
     width: 100%; padding: .48rem .55rem;
     color: var(--text); background: rgba(7, 11, 18, .7);
@@ -200,6 +205,7 @@
     color: var(--text); outline: none;
   }
   .retention-input:focus { border-color: var(--sky); }
+  .retention-input:disabled { opacity: .55; cursor: not-allowed; }
   .retention-status-msg { margin: .7rem 0 0; font-size: .74rem; color: var(--muted); }
   .retention-status-msg.ok { color: var(--emerald); }
   .retention-status-msg.err { color: var(--rose); }
@@ -742,6 +748,10 @@
       <h3 id="settings-data">Data</h3>
       {% if retention.admin_enabled %}
       <p class="settings-help">Server-wide: how long captured events are kept before they become purge candidates.</p>
+      <label class="settings-check" for="retention-off">
+        <input id="retention-off" type="checkbox">
+        <span>Keep every event (turn retention off)</span>
+      </label>
       <div class="settings-field settings-inline">
         <label for="retention-days-input">Keep events for</label>
         <span class="settings-inline-controls">
@@ -791,6 +801,9 @@
   const CAN_DELETE = {{ retention.admin_enabled | tojson }};
   const DEFAULT_RETENTION_DAYS = {{ retention.days | tojson }};
   let activeRetentionDays = DEFAULT_RETENTION_DAYS;
+  // The last window the server had, so unticking "keep every event" offers
+  // something sensible to save instead of an empty field.
+  let lastRetentionDays = DEFAULT_RETENTION_DAYS > 0 ? DEFAULT_RETENTION_DAYS : 30;
   const RECENT_COLSPAN = CAN_DELETE ? 8 : 7;
   let activeDateFormat = DEFAULT_DATE_FORMAT;
   let activeTimezone = 'UTC';
@@ -991,9 +1004,27 @@
   }
 
   function disableRetentionActions(disabled) {
+    ['#retention-save', '#retention-purge'].forEach((sel) => {
+      const btn = $(sel);
+      if (btn) btn.disabled = disabled;
+    });
     const row = $('#retention-status');
-    if (!row) return;
-    row.classList.toggle('disabled', disabled);
+    if (row) row.classList.toggle('disabled', disabled);
+  }
+
+  // Mirror the server's window into the drawer: 0 means off, and the number
+  // field keeps showing the last real window so turning retention back on is
+  // one untick and a save.
+  function showRetentionDays(days) {
+    activeRetentionDays = days;
+    if (days > 0) lastRetentionDays = days;
+    const off = $('#retention-off');
+    if (off) off.checked = days === 0;
+    const input = $('#retention-days-input');
+    if (input) {
+      input.value = days > 0 ? days : lastRetentionDays;
+      input.disabled = days === 0;
+    }
   }
 
   async function loadRetention() {
@@ -1001,9 +1032,7 @@
       const res = await fetch('/api/retention', { cache: 'no-store' });
       if (!res.ok) throw new Error('retention fetch failed');
       const data = await res.json();
-      activeRetentionDays = data.retention_days;
-      const input = $('#retention-days-input');
-      if (input) input.value = activeRetentionDays;
+      showRetentionDays(data.retention_days);
       if (data.enabled) {
         retentionStatusMsg(`Keeping events for ${data.retention_days} day${data.retention_days === 1 ? '' : 's'}; ` +
           `${data.older_than} event${data.older_than === 1 ? '' : 's'} older than that.`);
@@ -1018,15 +1047,20 @@
   async function saveRetention() {
     const input = $('#retention-days-input');
     if (!input) return;
-    const raw = input.value;
-    if (raw === '' || isNaN(raw)) {
-      retentionStatusMsg('Enter a whole number of days (1-9999).', 'err');
-      return;
-    }
-    const days = Math.floor(Number(raw));
-    if (days < 0 || days > 9999) {
-      retentionStatusMsg('Enter a whole number of days between 0 and 9999.', 'err');
-      return;
+    // The checkbox is the only way to send 0; the number field is a 1-9999
+    // window so a stray 0 cannot silently stop purging.
+    let days = 0;
+    if (!$('#retention-off')?.checked) {
+      const raw = input.value;
+      if (raw === '' || isNaN(raw)) {
+        retentionStatusMsg('Enter a whole number of days (1-9999).', 'err');
+        return;
+      }
+      days = Math.floor(Number(raw));
+      if (days < 1 || days > 9999) {
+        retentionStatusMsg('Enter a whole number of days between 1 and 9999, or tick "Keep every event".', 'err');
+        return;
+      }
     }
     disableRetentionActions(true);
     try {
@@ -1035,11 +1069,10 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ retention_days: days }),
       });
-      activeRetentionDays = res.retention_days;
-      input.value = activeRetentionDays;
+      showRetentionDays(res.retention_days);
       retentionStatusMsg(
-        activeRetentionDays > 0
-          ? `Keeping events for ${activeRetentionDays} day${activeRetentionDays === 1 ? '' : 's'}; ` +
+        res.retention_days > 0
+          ? `Keeping events for ${res.retention_days} day${res.retention_days === 1 ? '' : 's'}; ` +
             `${res.older_than} event${res.older_than === 1 ? '' : 's'} older than that.`
           : 'Retention is off — all events are kept.',
         'ok');
@@ -1059,24 +1092,20 @@
       return;
     }
     if (!window.confirm(`Purge every event older than ${activeRetentionDays} day${activeRetentionDays === 1 ? '' : 's'}? This cannot be undone.`)) return;
-    const btn = $('#retention-purge');
-    if (!btn) return;
-    delButtonState(btn, 'loading');
+    disableRetentionActions(true);
     try {
       const hours = activeRetentionDays * 24;
       const res = await adminFetch('/api/events?older_than_hours=' + encodeURIComponent(hours), { method: 'DELETE' });
-      delButtonState(btn, 'ok');
-      const msg = document.createElement('span');
-      msg.className = 'chip';
-      msg.style.marginLeft = ' .5rem';
-      msg.textContent = `Purged ${res.total_removed} events`;
-      btn.after(msg);
-      setTimeout(() => { if (msg.parentNode) msg.remove(); }, 4000);
       await refresh();
       await loadRetention();
-      setTimeout(() => { delButtonState(btn, 'reset'); }, 400);
+      retentionStatusMsg(
+        `Purged ${res.total_removed} event${res.total_removed === 1 ? '' : 's'} older than ` +
+          `${activeRetentionDays} day${activeRetentionDays === 1 ? '' : 's'}.`,
+        'ok');
     } catch (err) {
-      delButtonState(btn, 'err');
+      retentionStatusMsg('Could not purge events.', 'err');
+    } finally {
+      disableRetentionActions(false);
     }
   }
 
@@ -1087,6 +1116,14 @@
     $('#retention-purge')?.addEventListener('click', (e) => { e.stopPropagation(); purgeToRetention(); });
     $('#retention-days-input')?.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); saveRetention(); }
+    });
+    $('#retention-off')?.addEventListener('change', (e) => {
+      const off = e.currentTarget.checked;
+      const input = $('#retention-days-input');
+      if (input) input.disabled = off;
+      retentionStatusMsg(off
+        ? 'Saving will keep every event; nothing is deleted.'
+        : 'Saving will apply the window again.');
     });
     loadRetention();
   }

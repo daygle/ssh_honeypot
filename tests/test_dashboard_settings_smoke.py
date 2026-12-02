@@ -283,6 +283,69 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
                 browser.close()
 
 
+def test_retention_switches_off_and_controls_return_enabled(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    original: str | None = None
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            page.click("#settings-open")
+            days = page.locator("#retention-days-input")
+            days.wait_for()
+            off = page.locator("#retention-off")
+            save = page.locator("#retention-save")
+            status = page.locator("#retention-status-msg")
+
+            assert off.is_checked() is False
+            assert days.is_disabled() is False
+            original = days.input_value()
+
+            # Ticking the switch parks the window and disables the number field.
+            off.check()
+            assert days.is_disabled() is True
+            assert days.input_value() == original
+
+            # Slow the request down so the in-flight state is observable: the
+            # buttons must be disabled attributes, not just CSS dimming.
+            page.route("**/api/retention", lambda route: (time.sleep(0.3), route.continue_()))
+            purge = page.locator("#retention-purge")
+            save.click()
+            assert save.is_disabled() is True
+            assert purge.is_disabled() is True
+            page.wait_for_selector("#retention-status-msg.ok")
+            assert "Retention is off" in status.inner_text()
+            # Both buttons come back usable once the request finishes.
+            assert save.is_enabled() is True
+            assert purge.is_enabled() is True
+
+            page.reload(wait_until="load")
+            page.click("#settings-open")
+            days.wait_for()
+            assert off.is_checked() is True
+            assert days.is_disabled() is True
+            assert "Retention is off" in status.inner_text()
+        finally:
+            # Restore the window even if an assertion above failed.
+            try:
+                if original is not None and not page.is_closed():
+                    panel = page.locator("#settings-panel")
+                    if panel.count() and not panel.is_visible():
+                        page.click("#settings-open")
+                    page.locator("#retention-off").uncheck()
+                    days = page.locator("#retention-days-input")
+                    days.fill(original)
+                    page.click("#retention-save")
+                    page.wait_for_selector("#retention-status-msg.ok")
+                    assert days.input_value() == original
+            finally:
+                context.close()
+                browser.close()
+
+
 def test_sign_in_page_reports_a_wrong_password(dashboard):
     from playwright.sync_api import sync_playwright
 
