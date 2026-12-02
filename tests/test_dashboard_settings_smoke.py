@@ -187,6 +187,42 @@ def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
             browser.close()
 
 
+def test_gear_shortcut_opens_drawer_and_escape_returns_focus(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            page.goto(dashboard + "/login", wait_until="load")
+            page.fill("#username", USER)
+            page.fill("#password", PASSWORD)
+            page.click("button[type=submit]")
+            page.wait_for_url(dashboard + "/")
+            page.wait_for_function(
+                "document.querySelectorAll('#timezone-select option').length > 1",
+                timeout=5000,
+            )
+
+            # The gear is the only entry point on narrow screens, so it has to
+            # open, trap and close the drawer exactly like the nav item does.
+            gear = page.locator("#settings-toggle")
+            gear.click()
+            assert page.locator("#settings-panel").is_visible()
+            assert gear.get_attribute("aria-expanded") == "true"
+            assert page.evaluate("document.activeElement.id") == "settings-close"
+
+            page.keyboard.press("Escape")
+            assert page.locator("#settings-panel").is_hidden()
+            assert page.locator("#settings-backdrop").is_hidden()
+            assert gear.get_attribute("aria-expanded") == "false"
+            assert page.evaluate("document.activeElement.id") == "settings-toggle"
+        finally:
+            context.close()
+            browser.close()
+
+
 def test_sign_in_page_reports_a_wrong_password(dashboard):
     from playwright.sync_api import sync_playwright
 
