@@ -57,7 +57,9 @@ intentional:
   "Purge now", "Delete All Records", password changes and "Sign out everywhere" -
   are appended to the `admin_actions` table with the acting username. The newest
   five are shown in the settings drawer's Server group so missing events can be
-  attributed to an admin or to the background retention check.
+  attributed to an admin or to the background retention check. The table is
+  capped at its newest 500 rows by the same background check, which runs even
+  when event retention is off, so the audit trail cannot fill the database.
 - `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
   counts only, never event rows. Restrict them at the proxy if needed.
 - First-run setup is open without a token only to loopback, private and

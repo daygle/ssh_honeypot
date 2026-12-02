@@ -488,15 +488,18 @@ FORM_CSP = (
 
 
 def _enforce_storage_limits() -> dict[str, int]:
-    """Apply age retention and the last-resort disk guard.
+    """Apply age retention, the last-resort disk guard and the audit-log cap.
 
     Runs in a worker thread; it is safe to call from tests and the scheduler.
-    A window of 0 means no automatic deletion at all, including the disk guard:
-    upgraded databases stay at 0 until an admin opts in.
+    A window of 0 means no automatic deletion of events at all, including the
+    disk guard: upgraded databases stay at 0 until an admin opts in. The
+    `admin_actions` cap is independent of that window - the audit log is not
+    event history, and the newest rows must stay available either way.
     """
+    pruned_actions = db.prune_admin_actions()
     days = db.retention_days()
     if days <= 0:
-        return {"removed": 0}
+        return {"removed": 0, "pruned_actions": pruned_actions}
 
     removed = db.delete_events_older_than(days * 24)
     max_bytes = config.DB_MAX_MB * 1024 * 1024
@@ -515,7 +518,7 @@ def _enforce_storage_limits() -> dict[str, int]:
     if removed:
         metrics.inc("retention_deleted_total", removed)
         log.info("retention removed %d events", removed)
-    return {"removed": removed}
+    return {"removed": removed, "pruned_actions": pruned_actions}
 
 
 async def _retention_worker() -> None:

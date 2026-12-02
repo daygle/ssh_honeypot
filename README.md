@@ -219,6 +219,9 @@ Retention changes, purges, "Delete All Records", password changes and
 "Sign out everywhere" are appended to the `admin_actions` table with the acting
 username and a short detail. The newest five are listed in the Server group, so
 events that disappear during a retention window can be attributed afterwards.
+The table keeps its newest 500 rows: the hourly background check that enforces
+the event window prunes the rest, so the audit trail cannot grow without bound,
+and that cap applies even when event retention is switched off.
 
 ### Credential storage
 

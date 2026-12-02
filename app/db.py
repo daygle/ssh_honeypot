@@ -79,6 +79,12 @@ MAX_FIELD_LEN = 512
 # upgrade never deletes history on its own.
 DEFAULT_RETENTION_DAYS = 30
 
+# How many admin actions are kept in `admin_actions`. The table is append-only
+# from the dashboard's side, but it must not grow without bound, so the hourly
+# retention check drops everything older than the newest rows kept here. A few
+# hundred entries cover months of routine changes and purges.
+ADMIN_ACTIONS_KEEP = 500
+
 # Timestamp for the one-time setup token. Older installs have the token value
 # but no timestamp; init_db backfills it without invalidating the link.
 SETUP_TOKEN_CREATED_KEY = "setup_token_created"  # noqa: S105 - settings key, not a secret
@@ -514,6 +520,18 @@ def recent_admin_actions(limit: int = 5) -> list[dict[str, str]]:
         (max(1, limit),),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def prune_admin_actions(keep: int = ADMIN_ACTIONS_KEEP) -> int:
+    """Drop all but the newest `keep` admin actions; returns how many went."""
+    if keep < 0:
+        raise ValueError("keep must be >= 0")
+    with _connect() as conn:
+        return conn.execute(
+            "DELETE FROM admin_actions WHERE id NOT IN "
+            "(SELECT id FROM admin_actions ORDER BY id DESC LIMIT ?)",
+            (keep,),
+        ).rowcount
 
 
 def _fmt(dt: datetime) -> str:
