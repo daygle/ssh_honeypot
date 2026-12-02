@@ -375,6 +375,26 @@ def test_maintenance_backup_and_stats(tmp_path, capsys):
     assert stats["retention_days"] >= 0
 
 
+def test_maintenance_prune_caps_the_audit_log(capsys):
+    """Scheduling `prune` is the cap for installs without the retention worker."""
+    total = db.ADMIN_ACTIONS_KEEP + 7
+    for index in range(total):
+        db.record_admin_action("admin", "retention_changed", f"{index} days")
+
+    assert maintenance.main(["prune"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "keep": db.ADMIN_ACTIONS_KEEP,
+        "pruned": 7,
+    }
+    assert db.recent_admin_actions(1)[0]["detail"] == f"{total - 1} days"
+
+    assert maintenance.main(["prune", "--keep", "10"]) == 0
+    assert json.loads(capsys.readouterr().out)["pruned"] == db.ADMIN_ACTIONS_KEEP - 10
+    assert maintenance.main(["prune", "--keep", "10"]) == 0
+    assert json.loads(capsys.readouterr().out)["pruned"] == 0
+    assert maintenance.main(["prune", "--keep", "-1"]) == 2
+
+
 def test_maintenance_purge_requires_confirmation(capsys):
     assert maintenance.main(["purge", "--days", "30"]) == 2
     assert "re-run with --yes" in capsys.readouterr().err

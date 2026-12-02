@@ -284,8 +284,13 @@ python -m app.maintenance stats
 python -m app.maintenance backup --output /data/backups/honeypot.db
 python -m app.maintenance vacuum
 python -m app.maintenance purge --days 30 --yes
+python -m app.maintenance prune
 python -m app.maintenance restore --input /data/backups/honeypot.db --yes
 ```
+
+`prune` caps the `admin_actions` audit log at its newest 500 rows (`--keep`
+overrides that). The hourly retention check does the same, so only installs with
+`RETENTION_AUTO_PURGE=0` need to schedule it.
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
 Backups use SQLite's online backup API and are safe while the app runs; stop the
