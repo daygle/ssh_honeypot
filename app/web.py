@@ -19,7 +19,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urlparse
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import (
@@ -360,10 +360,10 @@ def _safe_next_path(raw: str | None) -> str:
     """Only a local path may be used as the post-login destination."""
     if not _is_local_path(raw):
         return "/"
-    parsed = urlsplit(raw or "")
-    if parsed.scheme or parsed.netloc:
+    target = raw or ""
+    if urlparse(target).scheme or urlparse(target).netloc:
         return "/"
-    return raw or "/"
+    return target
 
 
 def _basic_admin_auth(request: Request) -> bool:
@@ -799,17 +799,23 @@ async def login_submit(request: Request) -> Any:
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     username = values.get("username", [""])[0].strip()
     password = values.get("password", [""])[0]
-    # This is the app's only open-redirect sink, so the check is spelled out
-    # here instead of only in _safe_next_path: static analysis trusts a guard it
-    # can see dominate the redirect, and a value-returning helper hides it. The
-    # rules are the same ones the form field is rendered with.
+    # This is the app's only open-redirect sink, so the rule is spelled out here
+    # rather than only inside _safe_next_path: a helper that returns its argument
+    # hides the check from static analysis, while a guard that dominates this
+    # redirect does not. It deliberately uses `urlparse` and a plain `if` -
+    # the shape CodeQL models for "target has no explicit host" - with the
+    # browser-specific rules (`//`, backslashes, control characters) left in
+    # _is_local_path.
+    next_path = "/"
     requested = values.get("next", ["/"])[0]
-    parsed = urlsplit(requested)
-    next_path = (
-        requested
-        if not parsed.scheme and not parsed.netloc and _is_local_path(requested)
-        else "/"
-    )
+    candidate = requested.replace("\\", "")
+    if (
+        candidate == requested
+        and _is_local_path(candidate)
+        and not urlparse(candidate).netloc
+        and not urlparse(candidate).scheme
+    ):
+        next_path = candidate
     throttle_key = _throttle_key(_client_ip(request))
     try:
         _check_throttle(throttle_key)
