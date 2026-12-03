@@ -260,6 +260,16 @@ def _throttle_key(ip: str) -> str:
     return "auth:" + ip
 
 
+def _basic_throttle_key(ip: str) -> str:
+    """Failures from HTTP Basic, kept apart from the sign-in form's bucket.
+
+    Browsers that cached credentials from the old built-in Basic prompt replay
+    them on every navigation. Sharing one bucket let those stale attempts lock
+    the operator out of the sign-in form itself.
+    """
+    return "basic:" + ip
+
+
 def _check_throttle(key: str) -> None:
     now = time.monotonic()
     with _AUTH_LOCK:
@@ -382,17 +392,17 @@ def _basic_admin_auth(request: Request) -> bool:
     if cached is not None:
         return cached
     ip = _client_ip(request)
-    _check_throttle(_throttle_key(ip))
+    _check_throttle(_basic_throttle_key(ip))
     try:
         decoded = base64.b64decode(auth.split(" ", 1)[1], validate=True).decode("utf-8")
         user, _sep, password = decoded.partition(":")
     except (IndexError, ValueError):
-        _record_auth_failure(_throttle_key(ip))
+        _record_auth_failure(_basic_throttle_key(ip))
         return False
     if not _verify_admin_credentials(user, password):
-        _record_auth_failure(_throttle_key(ip))
+        _record_auth_failure(_basic_throttle_key(ip))
         return False
-    _clear_auth_failures(_throttle_key(ip))
+    _clear_auth_failures(_basic_throttle_key(ip))
     _auth_cache_put(cache_key, True)
     return True
 
@@ -447,6 +457,22 @@ def _admin_guard(request: Request) -> JSONResponse | None:
 def dashboard_requires_auth(request: Request) -> bool:
     """Configured deployments protect dashboard data; empty legacy installs remain public."""
     return admin_enabled() and not admin_auth(request)
+
+
+def page_requires_auth(request: Request) -> bool:
+    """Auth check for HTML pages: a page is never answered with a 429.
+
+    A browser that cached credentials from the old built-in Basic prompt keeps
+    replaying them, and once those attempts hit the throttle the dashboard and
+    the sign-in form were replaced by a 429 JSON body the operator could not
+    clear. A page treats that as signed out and redirects to /login instead.
+    """
+    if not admin_enabled():
+        return False
+    try:
+        return not admin_auth(request)
+    except AuthThrottled:
+        return True
 
 
 def setup_available() -> bool:
@@ -770,7 +796,10 @@ def login_page(
 def login_form(request: Request) -> Any:
     if setup_required():
         return setup_response()
-    if admin_auth(request):
+    # Only a session skips the form: cached Basic credentials from the old
+    # built-in prompt must not short-circuit (or throttle) the one page that
+    # can sign the operator back in.
+    if session_admin(request):
         return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
     return login_page(request, next_path=_safe_next_path(request.query_params.get("next")))
 
@@ -872,7 +901,7 @@ def logout(request: Request) -> Response:
 def dashboard(request: Request) -> Any:
     if setup_required():
         return setup_response()
-    if dashboard_requires_auth(request):
+    if page_requires_auth(request):
         return login_redirect(request)
     nonce = secrets.token_urlsafe(16)
     stats = db.get_summary()
@@ -940,7 +969,7 @@ def blocklist(
     """
     if setup_required():
         return setup_response()
-    if dashboard_requires_auth(request):
+    if page_requires_auth(request):
         return login_redirect(request)
     if min_events <= 0:
         return PlainTextResponse(db.blocklist_text())
@@ -1152,7 +1181,7 @@ def admin_delete_event(request: Request, event_id: int) -> Any:
 def export_csv(request: Request) -> Any:
     if setup_required():
         return setup_response()
-    if dashboard_requires_auth(request):
+    if page_requires_auth(request):
         return login_redirect(request)
     return StreamingResponse(
         db.iter_events_csv(),

@@ -321,6 +321,47 @@ def test_failed_auth_is_throttled_per_ip(client, monkeypatch):
         web._AUTH_CACHE.clear()
 
 
+def test_stale_cached_basic_credentials_cannot_lock_the_sign_in_form(client, monkeypatch):
+    """A browser replaying old Basic credentials must still reach the form.
+
+    The pre-hardening dashboard answered with a ``WWW-Authenticate`` challenge,
+    so browsers cached those credentials and keep sending them on every
+    navigation. Once they stop matching, the page loads tripped the throttle
+    and both the dashboard and /login answered 429 - leaving no way back in.
+    """
+    monkeypatch.setattr(config, "WEB_ADMIN_USER", "admin")
+    monkeypatch.setattr(config, "WEB_ADMIN_PASS", "secret")
+    monkeypatch.setattr(config, "AUTH_FAILURE_LIMIT", 2)
+    monkeypatch.setattr(config, "AUTH_CACHE_SECONDS", 0)
+    web._AUTH_FAILURES.clear()
+    web._AUTH_CACHE.clear()
+    try:
+        stale = _basic("admin", "password-from-before-the-upgrade")
+        for _ in range(4):
+            # Signed out, so: redirect to the form, never a 429 JSON body.
+            assert client.get("/", headers=stale, follow_redirects=False).status_code == 303
+            assert (
+                client.get("/ssh-blocklist.txt", headers=stale, follow_redirects=False).status_code
+                == 303
+            )
+
+        page = client.get("/login", headers=stale)
+        assert page.status_code == 200
+        assert "Sign in" in page.text
+
+        # The form's own throttle is untouched, so the correct password works.
+        signed_in = client.post(
+            "/login",
+            data={"username": "admin", "password": "secret", "next": "/"},
+            follow_redirects=False,
+        )
+        assert signed_in.status_code == 303
+        assert client.get("/").status_code == 200
+    finally:
+        web._AUTH_FAILURES.clear()
+        web._AUTH_CACHE.clear()
+
+
 def _request(peer: str, forwarded: str | None = None) -> Request:
     headers = []
     if forwarded is not None:
