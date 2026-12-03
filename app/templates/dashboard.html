@@ -453,6 +453,9 @@
   .ev-del { margin-left: .4rem; font-size: .7rem; padding: .18rem .42rem; }
   .ev-del:hover { border-color: rgba(255, 107, 129, .6); color: var(--rose); }
   .ev-del.confirm { border-color: var(--rose); color: var(--rose); }
+  /* The card sits between the stats grid and .grid-two, both of which set
+     their own spacing; without this it butts up against the row below. */
+  #retention { margin-bottom: 1rem; }
   .retention-body { margin-top: .25rem; }
   .retention-body p { margin: 0; font-size: .82rem; color: var(--muted); }
 
@@ -593,7 +596,7 @@
         <p>
           The dashboard is set to keep events for <strong>{{ retention.days }} day{{ 's' if retention.days != 1 }}</strong>; anything older is a purge candidate.
           {% if retention.admin_enabled %}
-          Adjust the window in the settings panel (gear menu) and use <strong>Purge now</strong> there to remove old events.
+          Adjust the window in <strong>Settings</strong> and use <strong>Purge now</strong> there to remove old events.
           {% else %}
           <span class="dimmed">No dashboard account yet — open the setup link (token in <code>DATA_DIR/setup_token</code>) to enable manual purge.</span>
           {% endif %}
