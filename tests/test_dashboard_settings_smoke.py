@@ -158,12 +158,11 @@ def _open_settings(page) -> None:
     panel = page.locator("#settings-panel")
     if panel.count() and panel.is_visible():
         return
-    for opener in ("#settings-open", "#settings-toggle"):
-        locator = page.locator(opener)
-        if locator.count() and locator.is_visible():
-            locator.click()
-            panel.wait_for()
-            return
+    opener = page.locator("#settings-open")
+    if opener.count() and opener.is_visible():
+        opener.click()
+        panel.wait_for()
+        return
     raise AssertionError("no visible settings opener")
 
 
@@ -179,7 +178,7 @@ def test_settings_initialize_without_js_errors(dashboard):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             _sign_in(page, dashboard, errors)
 
-            page.click("#settings-toggle")
+            page.click("#settings-open")
             assert page.locator("#settings-panel").is_visible()
             assert page.locator("#timezone-select option").count() > 1
             assert page.locator("form.signout button").is_visible()
@@ -249,29 +248,30 @@ def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
             browser.close()
 
 
-def test_gear_shortcut_opens_drawer_and_escape_returns_focus(dashboard):
+def test_settings_nav_item_opens_the_drawer_on_a_phone_and_escape_returns_focus(dashboard):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        # Narrow enough that the nav links are hidden: the Settings item has to
+        # survive that breakpoint, since it is now the only drawer opener.
+        context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
 
-            # The gear is the only entry point on narrow screens, so it has to
-            # open, trap and close the drawer exactly like the nav item does.
-            gear = page.locator("#settings-toggle")
-            gear.click()
+            opener = page.locator("#settings-open")
+            assert opener.is_visible()
+            opener.click()
             assert page.locator("#settings-panel").is_visible()
-            assert gear.get_attribute("aria-expanded") == "true"
+            assert opener.get_attribute("aria-expanded") == "true"
             assert page.evaluate("document.activeElement.id") == "settings-close"
 
             page.keyboard.press("Escape")
             assert page.locator("#settings-panel").is_hidden()
             assert page.locator("#settings-backdrop").is_hidden()
-            assert gear.get_attribute("aria-expanded") == "false"
-            assert page.evaluate("document.activeElement.id") == "settings-toggle"
+            assert opener.get_attribute("aria-expanded") == "false"
+            assert page.evaluate("document.activeElement.id") == "settings-open"
         finally:
             context.close()
             browser.close()

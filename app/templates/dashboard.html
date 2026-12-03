@@ -105,21 +105,6 @@
     100% { box-shadow: 0 0 0 0 rgba(47, 214, 147, 0); }
   }
 
-  /* ---------- settings toggle ---------- */
-  .settings-toggle {
-    display: inline-flex; align-items: center; gap: .45rem;
-    background: rgba(16, 27, 43, .65);
-    border: 1px solid var(--line);
-    color: var(--text);
-    padding: .34rem .5rem .34rem .55rem;
-    border-radius: 9px;
-    cursor: pointer;
-    transition: border-color .15s ease, background .15s ease, transform .12s ease;
-  }
-  .settings-toggle:hover { border-color: rgba(76, 194, 255, .5); background: rgba(16, 27, 43, .9); }
-  .settings-toggle:active { transform: translateY(1px); }
-  .settings-toggle .gear { color: var(--sky); }
-  .settings-toggle[aria-expanded="true"] { border-color: rgba(76, 194, 255, .55); background: rgba(16, 27, 43, .95); }
   .topnav button {
     background: none; border: 0; padding: 0; cursor: pointer;
     color: var(--muted); font: inherit; font-size: .86rem; letter-spacing: .01em;
@@ -485,7 +470,9 @@
     .grid-two { grid-template-columns: 1fr; }
   }
   @media (max-width: 720px) {
-    .topnav { display: none; }
+    /* Settings lives in the nav and is the only way into the drawer, so the
+       links go but the nav itself stays. */
+    .topnav a { display: none; }
     .clock { display: none; }
     .hero { padding-top: 3rem; }
     .stats { grid-template-columns: 1fr; }
@@ -517,9 +504,6 @@
     <div class="top-right" id="top-right">
       <span class="clock mono" id="utc-clock">--:--:--</span>
       <span class="pill" id="pill"><span class="dot"></span><span id="pill-text">Live · Port {{ honeypot_port }}</span></span>
-      <button class="settings-toggle" id="settings-toggle" type="button" aria-label="Settings" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel" title="Settings">
-        <svg class="gear" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.5"></circle><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"></path></svg>
-      </button>
     </div>
   </div>
 </header>
@@ -970,7 +954,7 @@
   function initializePreferences() {
     const sheet = $('#settings-panel');
     const backdrop = $('#settings-backdrop');
-    const openers = [$('#settings-open'), $('#settings-toggle')].filter(Boolean);
+    const openers = [$('#settings-open')].filter(Boolean);
     const closeBtn = $('#settings-close');
     let lastFocused = null;
 
