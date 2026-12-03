@@ -743,7 +743,9 @@
       <div class="settings-field">
         <label for="format-select">Date and time format</label>
         <select class="settings-control" id="format-select">
-          <option value="{{ date_format }}">ISO · 2026-02-15 14:03:22</option>
+          {# The first entry is whatever DATE_FORMAT is configured to, so its
+             label shows that pattern and how it renders, not a fixed name. #}
+          <option value="{{ date_format }}">{{ date_format }} · {{ '2026-02-15T14:03:22Z' | datefmt }}</option>
           <option value="%Y-%m-%d %H:%M %Z">Short · 2026-02-15 14:03</option>
           <option value="%a %Y-%m-%d %H:%M %Z">Weekday · Mon 2026-02-15 14:03</option>
           <option value="%m/%d/%Y %I:%M:%S %p %Z">US · 02/15/2026 02:03:22 PM</option>
