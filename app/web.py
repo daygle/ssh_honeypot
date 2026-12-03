@@ -521,9 +521,10 @@ CSP_TEMPLATE = (
 )
 
 # The sign-in and setup pages are static forms with no scripts, so they get a
-# tighter policy than the dashboard.
+# tighter policy than the dashboard. `img-src data:` is only for the inline
+# favicon in their <head>.
 FORM_CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; "
     "base-uri 'none'; frame-ancestors 'none'"
 )
 
