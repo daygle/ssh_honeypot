@@ -734,6 +734,8 @@
           <option value="%Y-%m-%d %H:%M %Z">Short · 2026-02-15 14:03</option>
           <option value="%a %Y-%m-%d %H:%M %Z">Weekday · Mon 2026-02-15 14:03</option>
           <option value="%m/%d/%Y %I:%M:%S %p %Z">US · 02/15/2026 02:03:22 PM</option>
+          <option value="%d/%m/%Y %H:%M:%S %Z">Day first · 15/02/2026 14:03:22</option>
+          <option value="%d/%m/%y %H:%M %Z">Day first, short year · 15/02/26 14:03</option>
         </select>
       </div>
       <div class="settings-field">
@@ -905,13 +907,14 @@
       return '-';
     }
     const values = {
-      '%Y': parts.year, '%m': parts.month, '%d': parts.day,
+      '%Y': parts.year, '%y': String(parts.year).slice(-2),
+      '%m': parts.month, '%d': parts.day,
       '%H': parts.hour, '%M': parts.minute, '%S': parts.second,
       '%a': parts.weekday, '%Z': parts.timeZoneName,
       '%I': String((Number(parts.hour) % 12) || 12).padStart(2, '0'),
       '%p': Number(parts.hour) < 12 ? 'AM' : 'PM'
     };
-    return activeDateFormat.replace(/%[YmdHMSZaIp]/g, (token) => values[token] ?? token);
+    return activeDateFormat.replace(/%[YymdHMSZaIp]/g, (token) => values[token] ?? token);
   }
 
   function fmtRel(ts) {
