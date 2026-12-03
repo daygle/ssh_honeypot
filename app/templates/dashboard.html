@@ -332,6 +332,9 @@
   }
   .panel-head .hint { color: var(--dim); font-size: .78rem; }
   .panel-head .spacer { margin-left: auto; }
+  /* Action chips sit together at the far end of the head rather than joining
+     the title and hint as loose flex items. */
+  .panel-head .head-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: .5rem; }
 
   /* ---------- offenders ---------- */
   .offenders { list-style: none; margin: 0; padding: 0; display: grid; gap: .68rem; }
@@ -486,12 +489,15 @@
     .stats { grid-template-columns: 1fr; }
     .offenders li { grid-template-columns: minmax(0, 9.5rem) 1fr 3.25rem; }
     .feed .ip { min-width: 10rem; }
-    /* This head holds a title, a sentence and a count chip. Side by side they
-       squeeze each other into narrow columns that break mid-phrase, so each
-       takes its own row and the chip stays on one line. */
-    #retention .panel-head { flex-direction: column; align-items: flex-start; gap: .4rem; }
-    #retention .panel-head .spacer { display: none; }
-    #retention-count { white-space: nowrap; }
+    /* These heads hold a title, a hint and often action chips. Side by side on
+       a phone they squeeze each other into narrow columns that break
+       mid-phrase, so the title and hint get their own rows and the chips stay
+       on one line each. */
+    .panel-head { flex-direction: column; align-items: flex-start; gap: .4rem; }
+    .panel-head .spacer { display: none; }
+    .panel-head .head-actions,
+    .panel-head .feed-head-actions { margin-left: 0; }
+    .panel-head .chip { white-space: nowrap; }
   }
 </style>
 </head>
@@ -655,8 +661,10 @@
         <h2>Recent Activity</h2>
         <span class="hint">Newest First</span>
         <span class="spacer"></span>
-        <a class="chip" href="/export.csv">Export CSV</a>
-        {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
+        <div class="head-actions">
+          <a class="chip" href="/export.csv">Export CSV</a>
+          {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
+        </div>
       </div>
       <div class="table-scroll">
         <table>
