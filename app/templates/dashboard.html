@@ -74,6 +74,10 @@
     align-items: center;
     gap: 1.25rem;
     padding: .85rem 0;
+    /* Brand, nav and the status pill never fit side by side on phones. Without
+       wrapping, flex shrank the pill until its label broke between words, so
+       let the bar take a second row instead: it only wraps when it has to. */
+    flex-wrap: wrap;
   }
   .brand { display: flex; align-items: center; gap: .65rem; text-decoration: none; color: var(--text); }
   .brand-mark {
@@ -96,6 +100,7 @@
     background: rgba(47, 214, 147, .09);
     border: 1px solid rgba(47, 214, 147, .3);
     padding: .32rem .75rem; border-radius: 999px;
+    white-space: nowrap;
   }
   .pill.stale { color: var(--amber); background: rgba(246, 185, 59, .09); border-color: rgba(246, 185, 59, .3); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 0 currentColor; animation: pulse 2.2s infinite; }
@@ -496,13 +501,6 @@
     .panel-head .spacer { display: none; }
     .panel-head .head-actions { margin-left: 0; }
     .panel-head .chip { white-space: nowrap; }
-  }
-  @media (max-width: 360px) {
-    /* Under this width the brand, Settings and the status pill cannot share a
-       row: the pill is squeezed until its label breaks between words. Let the
-       bar take a second row instead, where the label keeps one line. */
-    .topbar .wrap { flex-wrap: wrap; }
-    .pill { white-space: nowrap; }
   }
 </style>
 </head>
