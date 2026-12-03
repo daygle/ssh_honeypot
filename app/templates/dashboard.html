@@ -497,6 +497,13 @@
     .panel-head .head-actions { margin-left: 0; }
     .panel-head .chip { white-space: nowrap; }
   }
+  @media (max-width: 360px) {
+    /* Under this width the brand, Settings and the status pill cannot share a
+       row: the pill is squeezed until its label breaks between words. Let the
+       bar take a second row instead, where the label keeps one line. */
+    .topbar .wrap { flex-wrap: wrap; }
+    .pill { white-space: nowrap; }
+  }
 </style>
 </head>
 <body>
