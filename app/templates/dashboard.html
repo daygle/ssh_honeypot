@@ -419,7 +419,6 @@
   .empty-row td { color: var(--dim); text-align: center; padding: 2.25rem 1rem; }
 
   /* ---------- blocklist feed ---------- */
-  .feed-head-actions { margin-left: auto; display: flex; gap: .55rem; }
   .chip {
     display: inline-flex; align-items: center; gap: .45rem;
     font-size: .78rem; color: var(--muted);
@@ -495,8 +494,7 @@
        on one line each. */
     .panel-head { flex-direction: column; align-items: flex-start; gap: .4rem; }
     .panel-head .spacer { display: none; }
-    .panel-head .head-actions,
-    .panel-head .feed-head-actions { margin-left: 0; }
+    .panel-head .head-actions { margin-left: 0; }
     .panel-head .chip { white-space: nowrap; }
   }
 </style>
@@ -709,7 +707,7 @@
         {% if stats.ips_truncated %}
         <span class="hint">Showing {{ stats.ips|length }} of {{ stats.ips_total }}</span>
         {% endif %}
-        <div class="feed-head-actions">
+        <div class="head-actions">
           <button class="chip" id="copy-ips" type="button">Copy All IPs</button>
           <a class="chip" href="/ssh-blocklist.txt">ssh-blocklist.txt</a>
         </div>
