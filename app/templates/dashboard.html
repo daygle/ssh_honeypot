@@ -486,6 +486,12 @@
     .stats { grid-template-columns: 1fr; }
     .offenders li { grid-template-columns: minmax(0, 9.5rem) 1fr 3.25rem; }
     .feed .ip { min-width: 10rem; }
+    /* This head holds a title, a sentence and a count chip. Side by side they
+       squeeze each other into narrow columns that break mid-phrase, so each
+       takes its own row and the chip stays on one line. */
+    #retention .panel-head { flex-direction: column; align-items: flex-start; gap: .4rem; }
+    #retention .panel-head .spacer { display: none; }
+    #retention-count { white-space: nowrap; }
   }
 </style>
 </head>
