@@ -9,28 +9,28 @@ one container with the SQLite database and decoy host key on a volume.
 Install Docker first. Docker's official apt repository:
 
 ```bash
-apt-get update
-apt-get install -y ca-certificates curl
-install -m 0755 -d /etc/apt/keyrings
-curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
-chmod a+r /etc/apt/keyrings/docker.asc
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
-apt-get update
-apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-usermod -aG docker $USER && newgrp docker
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo usermod -aG docker $USER && newgrp docker
 ```
 
 Or Docker's convenience script (same result, fewer steps):
 
 ```bash
-curl -fsSL https://get.docker.com | sh
-usermod -aG docker $USER && newgrp docker
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER && newgrp docker
 ```
 
 Then clone and run:
 
 ```bash
-cd /opt/
+cd ~
 git clone https://github.com/daygle/ssh_honeypot
 cd ssh_honeypot
 ```
@@ -38,9 +38,9 @@ cd ssh_honeypot
 The honeypot takes host port **22**. Before starting it, move your real SSH daemon off 22 (keep your current SSH session open the whole time):
 
 ```bash
-vi /etc/ssh/sshd_config      # set: Port 2222
-systemctl restart ssh
-ufw allow 2222/tcp             # if you use a firewall
+sudo vi /etc/ssh/sshd_config      # set: Port 2222
+sudo systemctl restart ssh
+sudo ufw allow 2222/tcp            # if you use a firewall
 ssh -p 2222 youruser@your-server    # verify from a second terminal
 ```
 
@@ -51,7 +51,7 @@ docker compose up -d --build
 docker compose logs -f
 ```
 
-Run it as a normal user, not root: with Docker group membership on the Debian 13 host, the container binds port 22 itself, and running as root offers no advantage and exposes you to a real lockout if you turn on port 22 without moving sshd.
+The `sudo` commands above are host administration: installing Docker, editing `sshd_config`, loading firewall rules. Everything else runs as your normal user, as the quick start clones into `$HOME/ssh_honeypot`. Once the `docker` group is applied, `docker compose` needs no `sudo` - the daemon binds port 22 on the container's behalf, so root gains nothing there. `newgrp docker` switches the current shell to the new group; logging in again does the same for later shells.
 
 Dashboard: `http://your-server:8080`.
 
@@ -67,7 +67,7 @@ docker compose down -v
 Pull the new code and rebuild the image:
 
 ```bash
-cd /opt/ssh_honeypot
+cd ~/ssh_honeypot
 git pull
 docker compose build
 docker compose up -d
@@ -308,18 +308,18 @@ for lab use.
 To apply it with nftables on the Docker host:
 
 ```bash
-nft add table inet filter      # only if you do not already have one
-nft add set inet filter daygle_blocklist '{ type ipv4_addr; }'
-nft add rule inet filter input ip saddr @daygle_blocklist drop
+sudo nft add table inet filter      # only if you do not already have one
+sudo nft add set inet filter daygle_blocklist '{ type ipv4_addr; }'
+sudo nft add rule inet filter input ip saddr @daygle_blocklist drop
 ```
 
-Then install the refresh job, which rebuilds the set every five minutes:
+Then install the refresh job, which rebuilds the set every five minutes. Run this from the checkout: the `sed` rewrites the unit's `COMPOSE_DIR` and `ExecStart` to `$HOME/ssh_honeypot`, so change that path if you cloned somewhere else.
 
 ```bash
-cp deploy/daygle-blocklist.service deploy/daygle-blocklist.timer /etc/systemd/system/
-sed -i 's#/opt/ssh_honeypot#/path/to/your/checkout#' /etc/systemd/system/daygle-blocklist.service
-systemctl daemon-reload
-systemctl enable --now daygle-blocklist.timer
+sudo cp deploy/daygle-blocklist.service deploy/daygle-blocklist.timer /etc/systemd/system/
+sudo sed -i "s#/opt/ssh_honeypot#$HOME/ssh_honeypot#g" /etc/systemd/system/daygle-blocklist.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now daygle-blocklist.timer
 ```
 
 `deploy/blocklist-sync.sh` asks the container for the filtered list, validates
