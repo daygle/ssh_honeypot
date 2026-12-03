@@ -819,9 +819,9 @@
       </dl>
       {% if recent_actions %}
       <h4 class="settings-subhead">Recent admin actions</h4>
-      <ul class="settings-log">
+      <ul class="settings-log" id="admin-actions">
         {% for entry in recent_actions %}
-        <li><span class="mono">{{ entry.ts | datefmt }}</span> {{ entry.action }}{% if entry.detail %} · {{ entry.detail }}{% endif %} <span class="dimmed">{{ entry.actor }}</span></li>
+        <li><span class="mono" data-ts="{{ entry.ts }}">{{ entry.ts | datefmt }}</span> {{ entry.action }}{% if entry.detail %} · {{ entry.detail }}{% endif %} <span class="dimmed">{{ entry.actor }}</span></li>
         {% endfor %}
       </ul>
       {% endif %}
@@ -967,6 +967,11 @@
     if (generatedAt) generatedAt.textContent = fmtTs(generatedAt.dataset.ts);
     renderRecent(currentRecent);
     renderFeed(currentFeed);
+    // The admin audit list is rendered server-side with DATE_FORMAT and has no
+    // JSON feed to redraw, so its stamps are re-formatted in place.
+    document.querySelectorAll('#admin-actions [data-ts]').forEach((el) => {
+      el.textContent = fmtTs(el.dataset.ts);
+    });
   }
 
   function initializePreferences() {
