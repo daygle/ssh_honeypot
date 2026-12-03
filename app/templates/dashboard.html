@@ -110,6 +110,9 @@
     color: var(--muted); font: inherit; font-size: .86rem; letter-spacing: .01em;
   }
   .topnav button:hover, .topnav button[aria-expanded="true"] { color: var(--text); }
+  .topnav .nav-signout { margin: 0; display: inline-flex; }
+  .topnav .nav-signout button { color: var(--muted); }
+  .topnav .nav-signout button:hover { color: var(--rose); }
 
   /* ---------- settings drawer ---------- */
   .settings-backdrop {
@@ -471,8 +474,10 @@
   }
   @media (max-width: 720px) {
     /* Settings lives in the nav and is the only way into the drawer, so the
-       links go but the nav itself stays. */
+       links go but the nav itself stays. Sign out stays in the drawer here:
+       the header has no room for a second control. */
     .topnav a { display: none; }
+    .topnav .nav-signout { display: none; }
     .clock { display: none; }
     .hero { padding-top: 3rem; }
     .stats { grid-template-columns: 1fr; }
@@ -500,6 +505,11 @@
       <a href="#activity">Activity</a>
       <a href="#feed">SSH Blocklist Feed</a>
       <button id="settings-open" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel">Settings</button>
+      {% if retention.admin_enabled %}
+      <form class="nav-signout" method="post" action="/logout">
+        <button type="submit">Sign out</button>
+      </form>
+      {% endif %}
     </nav>
     <div class="top-right" id="top-right">
       <span class="clock mono" id="utc-clock">--:--:--</span>
