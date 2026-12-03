@@ -118,7 +118,7 @@ host: without it there is no way back from a migration you regret.
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
 3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and the next start after it expires writes a new one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
-4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the settings drawer to end the session. To read the IP list in the browser open `http://your-server:8080/ssh-blocklist.txt` while signed in; a firewall consumes the `blocklist` CLI instead (see [Blocklist enforcement](#blocklist-enforcement)).
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or in the settings drawer when the nav is collapsed on a phone, to end the session. To read the IP list in the browser open `http://your-server:8080/ssh-blocklist.txt` while signed in; a firewall consumes the `blocklist` CLI instead (see [Blocklist enforcement](#blocklist-enforcement)).
 
 ## Development
 
@@ -194,7 +194,7 @@ session. API clients can keep using HTTP Basic auth with the same credentials.
 Individual events, all events for an IP, and the complete event history can
 then be deleted from the dashboard. The retention window — how many days to keep
 events before they become purge candidates — is configured in the dashboard
-settings drawer (**Settings** in the nav, or the gear button on narrow screens) and is persisted in the SQLite
+settings drawer (**Settings** in the nav) and is persisted in the SQLite
 database, so it survives restarts and applies to all admins. By default a fresh
 install keeps events for 30 days and enforces that window in the background
 every hour (`RETENTION_AUTO_PURGE=1`); tick **Keep every event** to disable age-based
@@ -214,7 +214,8 @@ Captured usernames and banners are capped at 512 characters, and CSV exports pre
 ### Dashboard settings
 
 **Settings** in the top navigation opens the settings drawer; on screens under
-720px the navigation is hidden and the gear button is the entry point.
+720px the nav links are hidden, and **Settings**, which stays in the nav, is
+the entry point.
 `/#settings` opens the drawer directly, so it can be bookmarked or linked, and
 closing it drops the hash again. While it is open the page behind it is marked
 `inert`, so keyboard and screen-reader focus stay inside the drawer.
