@@ -9,6 +9,7 @@ Run these while the dashboard is stopped (or during a quiet window)::
     python -m app.maintenance vacuum
     python -m app.maintenance purge --days 30 --yes
     python -m app.maintenance prune
+    python -m app.maintenance cleanup --yes
     python -m app.maintenance restore --input /data/backups/honeypot.db --yes
     python -m app.maintenance blocklist --min-events 5 --window-hours 24
 
@@ -19,7 +20,7 @@ validates the source (SQLite integrity and honeypot tables) before replacing the
 live database and must be explicitly confirmed; stop the app first so no
 connection is holding the old file.
 
-The destructive commands (`purge`, `prune`, `restore`) append a row to
+The destructive commands (`purge`, `prune`, `cleanup`, `restore`) append a row to
 `admin_actions` with the actor `cli:<user>`, so a deletion run from cron shows
 up in the dashboard's Server group next to one made from the drawer.
 """
@@ -183,6 +184,24 @@ def _cmd_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cleanup(args: argparse.Namespace) -> int:
+    """Delete event rows stored with the placeholder IP ``unknown``."""
+    if not args.yes:
+        print(
+            "would delete events recorded with the placeholder IP 'unknown'; re-run with --yes",
+            file=sys.stderr,
+        )
+        return 2
+    db.init_db()
+    removed = db.delete_unknown_ip_events()
+    if removed:
+        db.record_admin_action(
+            _cli_actor(), "cli_cleaned_events", f"unknown_ip_removed={removed}"
+        )
+    print(json.dumps({"removed": removed}))
+    return 0
+
+
 def _cmd_stats(args: argparse.Namespace) -> int:
     db.init_db()
     summary = db.get_summary(recent_limit=0)
@@ -268,6 +287,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"admin actions to keep (default: {db.ADMIN_ACTIONS_KEEP})",
     )
     prune.set_defaults(handler=_cmd_prune)
+
+    cleanup = sub.add_parser(
+        "cleanup", help="delete events recorded with the placeholder IP 'unknown'"
+    )
+    cleanup.add_argument("--yes", action="store_true", help="confirm the deletion")
+    cleanup.set_defaults(handler=_cmd_cleanup)
 
     stats = sub.add_parser("stats", help="print database size and event counts")
     stats.set_defaults(handler=_cmd_stats)

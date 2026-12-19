@@ -32,7 +32,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -89,11 +89,22 @@ def _schema_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _schema_v3(conn: sqlite3.Connection) -> None:
+    """Drop event rows recorded with the placeholder IP ``unknown``.
+
+    Older honeypot builds stored connections without a usable peer address as
+    ``unknown``. Those rows are not addresses and must not reach IP lists; the
+    pre-migration backup keeps the original file if they are ever needed.
+    """
+    conn.execute("DELETE FROM events WHERE ip = 'unknown'")
+
+
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "baseline events and settings schema", _schema_v1),
     (2, "dashboard sessions and admin audit log", _schema_v2),
+    (3, "remove events recorded with the unknown placeholder IP", _schema_v3),
 )
 
 
@@ -943,6 +954,17 @@ def delete_all_events() -> int:
     """Delete the complete event history. Returns rows removed."""
     with _connect() as conn:
         cur = conn.execute("DELETE FROM events")
+        return int(cur.rowcount)
+
+
+def delete_unknown_ip_events() -> int:
+    """Delete event rows recorded with the placeholder IP ``unknown``.
+
+    Returns how many rows were removed. Used by the maintenance cleanup command
+    for databases that predate migration 3 or had rows re-imported afterwards.
+    """
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM events WHERE ip = 'unknown'")
         return int(cur.rowcount)
 
 
