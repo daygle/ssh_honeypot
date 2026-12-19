@@ -992,3 +992,52 @@ class TestDashboardAfterDeletion:
         html = res.text
         # The deleted event's id shouldn't appear in a data-id attribute.
         assert f'data-id="{target}"' not in html
+
+
+def test_block_and_unblock_ip_from_detail_page(admin_client):
+    c, user, password = admin_client
+    headers = _basic_auth(user, password)
+    db.record_event("connect", "8.8.8.8", client_version="SSH-2.0-BlockTest")
+
+    page = c.get("/ip/8.8.8.8", headers=headers)
+    assert page.status_code == 200
+    assert 'id="ip-block-btn"' in page.text
+    assert 'id="ip-delete-btn"' in page.text
+    assert "In blocklist feed" in page.text
+
+    assert c.post("/api/blocklist/8.8.8.8").status_code == 401
+    res = c.post("/api/blocklist/8.8.8.8", headers=headers)
+    assert res.status_code == 200
+    assert res.json()["blocked"] is True
+    assert db.is_manual_block("8.8.8.8")
+    assert "8.8.8.8" in c.get("/ssh-blocklist.txt").text.splitlines()
+
+    page = c.get("/ip/8.8.8.8", headers=headers).text
+    assert "Unblock IP" in page
+    assert "Manually blocked" in page
+
+    # Deleting the events removes the rows but the manual block remains.
+    deleted = c.delete("/api/events", params={"ips": "8.8.8.8"}, headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["removed_ips"] == 1
+    assert "8.8.8.8" in c.get("/ssh-blocklist.txt").text.splitlines()
+
+    unblocked = c.delete("/api/blocklist/8.8.8.8", headers=headers)
+    assert unblocked.status_code == 200
+    assert unblocked.json()["blocked"] is False
+    assert not db.is_manual_block("8.8.8.8")
+    assert "8.8.8.8" not in c.get("/ssh-blocklist.txt").text.splitlines()
+
+    actions = [row["action"] for row in db.recent_admin_actions(10)]
+    assert "blocked_ip" in actions
+    assert "unblocked_ip" in actions
+
+
+def test_block_api_rejects_private_and_non_ipv4(admin_client):
+    c, user, password = admin_client
+    headers = _basic_auth(user, password)
+
+    for bad in ("192.168.1.1", "10.0.0.1", "2001:4860:4860::8888", "not-an-ip"):
+        res = c.post(f"/api/blocklist/{bad}", headers=headers)
+        assert res.status_code == 400
+        assert "only public IPv4 addresses" in res.json()["detail"]

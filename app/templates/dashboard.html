@@ -465,6 +465,16 @@
   .filter-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   .filter-errors { grid-column: 1 / -1; margin: 0; color: var(--rose); font-size: .78rem; }
   .pager .chip { font-size: .74rem; }
+  .ip-link { color: inherit; text-decoration: none; border-bottom: 1px dotted rgba(76, 194, 255, .45); }
+  .ip-link:hover { color: var(--sky); border-bottom-color: var(--sky); }
+  .page-head h1.mono { font-family: var(--mono); font-size: clamp(1.5rem, 3vw, 2.2rem); overflow-wrap: anywhere; }
+  .ip-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .75rem; margin: .2rem 0 1.1rem; }
+  .ip-fact { border: 1px solid var(--line-soft); border-radius: 10px; padding: .7rem .8rem; background: rgba(7, 11, 18, .35); min-width: 0; }
+  .ip-fact .label { display: block; font-size: .62rem; letter-spacing: .1em; text-transform: uppercase; color: var(--dim); margin-bottom: .3rem; }
+  .ip-fact .value { font-family: var(--mono); font-size: .84rem; overflow-wrap: anywhere; }
+  .ip-block-note { margin: 0 0 .9rem; color: var(--muted); font-size: .8rem; }
+  .ip-section { margin-top: 1.5rem; }
+  .ip-section h3 { font-size: .78rem; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); margin: 0 0 .65rem; font-family: var(--sans); font-weight: 600; }
   .settings-page .settings-group:first-child { padding-top: 0; }
   .settings-page .settings-group:last-child { padding-bottom: 0; }
 
@@ -483,6 +493,7 @@
   @media (max-width: 1020px) {
     .stats { grid-template-columns: repeat(2, 1fr); }
     .filter-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .ip-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .grid-two { grid-template-columns: 1fr; }
   }
   @media (max-width: 720px) {
@@ -554,7 +565,7 @@
     </a>
     <nav class="topnav">
       <a href="/"{% if page == 'overview' %} aria-current="page"{% endif %}>Overview</a>
-      <a href="/activity"{% if page == 'activity' %} aria-current="page"{% endif %}>Activity</a>
+      <a href="/activity"{% if page in ('activity', 'ip') %} aria-current="page"{% endif %}>Activity</a>
       <a href="/credentials"{% if page == 'credentials' %} aria-current="page"{% endif %}>Credentials</a>
       <a href="/feed"{% if page == 'feed' %} aria-current="page"{% endif %}>SSH Blocklist Feed</a>
       <a href="/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>Settings</a>
@@ -721,7 +732,7 @@
           {% set max_conn = (stats.top_ips | map(attribute='connections') | max) if stats.top_ips else 0 %}
           {% for row in stats.top_ips %}
           <li>
-            <span class="ip">{{ row.ip }}</span>
+            <span class="ip"><a class="ip-link" href="/ip/{{ row.ip | urlencode }}">{{ row.ip }}</a></span>
             <span class="meter"><i style="width: {{ (row.connections * 100 / max_conn) | round(1) if max_conn else 0 }}%"></i></span>
             <span class="count">{{ row.connections }}</span>
           </li>
@@ -789,7 +800,7 @@
             {% for e in activity %}
             <tr>
               <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
-              <td class="mono" data-label="IP">{{ e.ip }}</td>
+              <td class="mono" data-label="IP"><a class="ip-link" href="/ip/{{ e.ip | urlencode }}">{{ e.ip }}</a></td>
               <td class="mono dimmed" data-label="Port">{{ e.ip_port if e.ip_port is not none else '-' }}</td>
               <td data-label="Event"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
               <td class="mono muted" data-label="Username">{{ e.username or '-' }}</td>
@@ -845,7 +856,7 @@
             {% for e in credentials %}
             <tr>
               <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
-              <td class="mono" data-label="IP">{{ e.ip }}</td>
+              <td class="mono" data-label="IP"><a class="ip-link" href="/ip/{{ e.ip | urlencode }}">{{ e.ip }}</a></td>
               <td data-label="Method"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
               <td class="mono" data-label="Username">{{ e.username or '-' }}</td>
               <td class="mono cred" data-label="Password">{{ e.detail or '-' }}</td>
@@ -864,6 +875,142 @@
         {% if cred_next %}<a class="chip" href="{{ cred_next }}">Older →</a>{% endif %}
       </div>
       {% endif %}
+    </article>
+  </section>
+{% elif page == 'ip' %}
+  <section class="wrap page-section">
+    <div class="page-head">
+      <span class="eyebrow">Source IP</span>
+      <h1 class="mono">{{ ip_detail.ip }}</h1>
+      <p class="lede">Full timeline, credentials tried and client banners for this source address.</p>
+    </div>
+    <article class="panel" id="ip-detail">
+      <div class="panel-head">
+        <h2>IP Summary</h2>
+        <span class="hint">{{ ip_detail.total }} event{{ 's' if ip_detail.total != 1 }} · {{ ip_detail.banners | length }} banner{{ 's' if ip_detail.banners | length != 1 }} · {{ ip_detail.credentials | length }} credential{{ 's' if ip_detail.credentials | length != 1 }}</span>
+        <span class="spacer"></span>
+        <div class="head-actions">
+          {% if retention.admin_enabled %}
+            {% if ip_detail.can_block %}
+            <button class="chip" id="ip-block-btn" type="button" data-ip="{{ ip_detail.ip }}" data-blocked="{{ 'true' if ip_detail.manually_blocked else 'false' }}">{{ 'Unblock IP' if ip_detail.manually_blocked else 'Block IP' }}</button>
+            {% endif %}
+            <button class="chip" id="ip-delete-btn" type="button" data-ip="{{ ip_detail.ip }}">Delete Events</button>
+          {% endif %}
+          <a class="chip" href="/activity?ip={{ ip_detail.ip | urlencode }}">View In Activity</a>
+        </div>
+      </div>
+      {% if not ip_detail.can_block %}
+      <p class="ip-block-note">Only public IPv4 addresses can go in the firewall blocklist. This address is not in the blocklist.</p>
+      {% endif %}
+      <div class="ip-facts">
+        <div class="ip-fact"><span class="label">First Seen</span><span class="value"{% if ip_detail.summary.first_seen %} data-ts="{{ ip_detail.summary.first_seen }}"{% endif %}>{{ ip_detail.summary.first_seen | datefmt if ip_detail.summary.first_seen else '-' }}</span></div>
+        <div class="ip-fact"><span class="label">Last Seen</span><span class="value"{% if ip_detail.summary.last_seen %} data-ts="{{ ip_detail.summary.last_seen }}"{% endif %}>{{ ip_detail.summary.last_seen | datefmt if ip_detail.summary.last_seen else '-' }}</span></div>
+        <div class="ip-fact"><span class="label">Events</span><span class="value">{{ ip_detail.total }}</span></div>
+        <div class="ip-fact"><span class="label">Connections</span><span class="value">{{ ip_detail.summary.connections }}</span></div>
+        <div class="ip-fact"><span class="label">Credential Attempts</span><span class="value">{{ ip_detail.summary.auth_attempts }}</span></div>
+        <div class="ip-fact"><span class="label">Unique Credentials</span><span class="value">{{ ip_detail.credentials | length }}</span></div>
+        <div class="ip-fact"><span class="label">Banners</span><span class="value">{{ ip_detail.banners | length }}</span></div>
+        <div class="ip-fact"><span class="label">Blocklist</span><span class="value" id="ip-block-status">{% if ip_detail.manually_blocked %}Manually blocked{% elif ip_detail.in_blocklist %}In blocklist feed{% else %}Not in blocklist{% endif %}</span></div>
+      </div>
+
+      <div class="ip-section">
+        <h3>Client Banners</h3>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Banner</th>
+                <th>Events</th>
+                <th>First Seen</th>
+                <th>Last Seen</th>
+              </tr>
+            </thead>
+            <tbody id="ip-banners-body">
+              {% for b in ip_detail.banners %}
+              <tr>
+                <td class="mono" data-label="Banner">{{ b.banner }}</td>
+                <td class="mono dimmed" data-label="Events">{{ b.events }}</td>
+                <td class="mono muted" data-label="First Seen" data-ts="{{ b.first_seen }}">{{ b.first_seen | datefmt }}</td>
+                <td class="mono muted" data-label="Last Seen" data-ts="{{ b.last_seen }}">{{ b.last_seen | datefmt }}</td>
+              </tr>
+              {% else %}
+              <tr class="empty-row"><td colspan="4">No client banners recorded for this IP.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ip-section">
+        <h3>Credentials Tried</h3>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Method</th>
+                <th>Username</th>
+                <th>Password / Key</th>
+                <th>Attempts</th>
+                <th>First Seen</th>
+                <th>Last Seen</th>
+              </tr>
+            </thead>
+            <tbody id="ip-credentials-body">
+              {% for c in ip_detail.credentials %}
+              <tr>
+                <td data-label="Method"><span class="badge ev-{{ c.event }}">{{ c.event | title }}</span></td>
+                <td class="mono muted" data-label="Username">{{ c.username or '-' }}</td>
+                <td class="mono cred" data-label="Password">{{ c.detail or '-' }}</td>
+                <td class="mono dimmed" data-label="Attempts">{{ c.attempts }}</td>
+                <td class="mono muted" data-label="First Seen" data-ts="{{ c.first_seen }}">{{ c.first_seen | datefmt }}</td>
+                <td class="mono muted" data-label="Last Seen" data-ts="{{ c.last_seen }}">{{ c.last_seen | datefmt }}</td>
+              </tr>
+              {% else %}
+              <tr class="empty-row"><td colspan="6">No credential attempts recorded for this IP.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="ip-section">
+        <h3>Timeline</h3>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Port</th>
+                <th>Event</th>
+                <th>Username</th>
+                <th>Credential</th>
+                <th>Client Banner</th>
+              </tr>
+            </thead>
+            <tbody id="ip-timeline-body">
+              {% for e in ip_detail.events %}
+              <tr>
+                <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
+                <td class="mono dimmed" data-label="Port">{{ e.ip_port if e.ip_port is not none else '-' }}</td>
+                <td data-label="Event"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
+                <td class="mono muted" data-label="Username">{{ e.username or '-' }}</td>
+                <td class="mono muted" data-label="Credential">{{ e.detail or '-' }}</td>
+                <td class="mono dimmed" data-label="Banner">{{ e.client_version or '-' }}</td>
+              </tr>
+              {% else %}
+              <tr class="empty-row"><td colspan="6">No events recorded for this IP.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if ip_detail.pages > 1 %}
+        <div class="pager" id="ip-timeline-pager">
+          {% if ip_detail.prev %}<a class="chip" href="{{ ip_detail.prev }}">← Newer</a>{% endif %}
+          <span>Page {{ ip_detail.page }} of {{ ip_detail.pages }}</span>
+          {% if ip_detail.next %}<a class="chip" href="{{ ip_detail.next }}">Older →</a>{% endif %}
+        </div>
+        {% endif %}
+      </div>
     </article>
   </section>
 {% elif page == 'feed' %}
@@ -888,7 +1035,7 @@
       <ul class="feed" id="feed-list">
         {% for row in stats.ips %}
         <li>
-          <span class="ip">{{ row.ip }}{% if retention.admin_enabled %} <button class="chip ev-del" data-ip="{{ row.ip }}" type="button" aria-label="Delete all events for {{ row.ip }}">Del</button>{% endif %}</span>
+          <span class="ip"><a class="ip-link" href="/ip/{{ row.ip | urlencode }}">{{ row.ip }}</a>{% if retention.admin_enabled %} <button class="chip ev-del" data-ip="{{ row.ip }}" type="button" aria-label="Delete all events for {{ row.ip }}">Del</button>{% endif %}</span>
           <span class="meta">{{ row.connections }} conn · {{ row.auth_attempts }} auth · last {{ row.last_seen | datefmt }}</span>
         </li>
         {% else %}
@@ -1172,7 +1319,7 @@
     renderFeed(currentFeed);
     // The admin audit list is rendered server-side with DATE_FORMAT and has no
     // JSON feed to redraw, so its stamps are re-formatted in place.
-    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts], #recent-body [data-ts]').forEach((el) => {
+    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts], #recent-body [data-ts], #ip-detail [data-ts]').forEach((el) => {
       el.textContent = fmtTs(el.dataset.ts);
     });
   }
@@ -1555,7 +1702,7 @@
     const max = rows.length ? Math.max(...rows.map((r) => r.connections)) : 1;
     $('#offenders').innerHTML = rows.length ? rows.map((r) => `
       <li>
-        <span class="ip">${esc(r.ip)}</span>
+        <span class="ip"><a class="ip-link" href="/ip/${encodeURIComponent(r.ip)}">${esc(r.ip)}</a></span>
         <span class="meter"><i style="width:${max ? Math.max(3, (r.connections * 100) / max) : 0}%"></i></span>
         <span class="count">${r.connections.toLocaleString()}</span>
       </li>`).join('') : '<li class="empty">No offenders recorded yet.</li>';
@@ -1574,7 +1721,7 @@
     $('#recent-body').innerHTML = rows.length ? rows.map((e) => `
       <tr>
         <td class="mono muted" data-label="Time">${esc(fmtTs(e.ts))}</td>
-        <td class="mono" data-label="IP">${esc(e.ip)}</td>
+        <td class="mono" data-label="IP"><a class="ip-link" href="/ip/${encodeURIComponent(e.ip)}">${esc(e.ip)}</a></td>
         <td class="mono dimmed" data-label="Port">${e.ip_port ?? '-'}</td>
         <td data-label="Event"><span class="badge ev-${esc(e.event)}">${esc(titleCase(e.event))}</span></td>
         <td class="mono muted" data-label="Username">${esc(e.username) || '-'}</td>
@@ -1607,7 +1754,7 @@
     if (!$('#feed-list')) return;
     $('#feed-list').innerHTML = rows.length ? rows.map((r) => `
       <li>
-        <span class="ip">${esc(r.ip)}${CAN_DELETE ? ` <button class="chip ev-del" data-ip="${esc(r.ip)}" type="button">Del</button>` : ''}</span>
+        <span class="ip"><a class="ip-link" href="/ip/${encodeURIComponent(r.ip)}">${esc(r.ip)}</a>${CAN_DELETE ? ` <button class="chip ev-del" data-ip="${esc(r.ip)}" type="button">Del</button>` : ''}</span>
         <span class="meta">${r.connections} conn · ${r.auth_attempts} auth · last ${esc(fmtTs(r.last_seen))}</span>
       </li>`).join('') : '<li class="empty">No source IPs recorded yet.</li>';
   }
@@ -1714,6 +1861,38 @@
     ev.preventDefault();
     if (del.dataset.id) deleteEvent(del.dataset.id);
     else if (del.dataset.ip) deleteIp(del.dataset.ip);
+  });
+
+  const ipBlockBtn = $('#ip-block-btn');
+  if (ipBlockBtn) ipBlockBtn.addEventListener('click', async () => {
+    const ip = ipBlockBtn.dataset.ip;
+    const blocked = ipBlockBtn.dataset.blocked === 'true';
+    const question = blocked
+      ? `Remove ${ip} from the manual blocklist?`
+      : `Add ${ip} to the manual blocklist? It stays blocked after its events are deleted.`;
+    if (!window.confirm(question)) return;
+    ipBlockBtn.disabled = true;
+    try {
+      await adminFetch('/api/blocklist/' + encodeURIComponent(ip), { method: blocked ? 'DELETE' : 'POST' });
+      window.location.reload();
+    } catch (err) {
+      ipBlockBtn.disabled = false;
+      window.alert('Could not update the blocklist. Please sign in again and retry.');
+    }
+  });
+
+  const ipDeleteBtn = $('#ip-delete-btn');
+  if (ipDeleteBtn) ipDeleteBtn.addEventListener('click', async () => {
+    const ip = ipDeleteBtn.dataset.ip;
+    if (!window.confirm(`Delete every event recorded for ${ip}? This cannot be undone.`)) return;
+    ipDeleteBtn.disabled = true;
+    try {
+      await adminFetch('/api/events?ips=' + encodeURIComponent(ip), { method: 'DELETE' });
+      window.location.assign('/activity');
+    } catch (err) {
+      ipDeleteBtn.disabled = false;
+      window.alert('Could not delete records. Please sign in again and retry.');
+    }
   });
 
   const purgeAllBtn = $('#purge-all');

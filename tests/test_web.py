@@ -339,3 +339,89 @@ def test_stats_api_reports_total_event_count(client):
 
     assert res.status_code == 200
     assert res.json()["events_total"] == 3
+
+
+def test_ip_detail_page_shows_summary_banners_credentials_and_timeline(client):
+    db.record_event("connect", "8.8.8.8", 51000, client_version="SSH-2.0-BotBanner")
+    db.record_event(
+        "password", "8.8.8.8", 51000, username="root", detail="123456",
+        client_version="SSH-2.0-BotBanner",
+    )
+    db.record_event(
+        "password", "8.8.8.8", 51000, username="root", detail="123456",
+        client_version="SSH-2.0-BotBanner",
+    )
+    db.record_event(
+        "pubkey", "8.8.8.8", 51001, username="admin", detail="ssh-ed25519 AAAA",
+        client_version="SSH-2.0-OtherBanner",
+    )
+    db.record_event("connect", "1.1.1.1", 40000)
+
+    res = client.get("/ip/8.8.8.8")
+
+    assert res.status_code == 200
+    html = res.text
+    assert "IP Summary" in html
+    assert "4 events · 2 banners · 2 credentials" in html
+    assert "First Seen" in html and "Last Seen" in html
+    assert "SSH-2.0-BotBanner" in html and "SSH-2.0-OtherBanner" in html
+    assert "ssh-ed25519 AAAA" in html
+    assert "123456" in html
+    assert "admin" in html
+    assert "In blocklist feed" in html
+    assert "1.1.1.1" not in html
+    assert 'aria-current="page">Activity' in html
+    assert 'href="/activity?ip=8.8.8.8"' in html
+
+    # IP links from the other pages lead to the detail page.
+    assert 'href="/ip/8.8.8.8"' in client.get("/activity").text
+    assert 'href="/ip/8.8.8.8"' in client.get("/credentials").text
+    assert 'href="/ip/8.8.8.8"' in client.get("/feed").text
+    assert 'href="/ip/8.8.8.8"' in client.get("/").text
+
+
+def test_ip_detail_page_paginates_timeline(client):
+    for i in range(26):
+        db.record_event("password", "8.8.8.4", 40000 + i, username="root", detail=f"pw{i}")
+
+    first = client.get("/ip/8.8.8.4").text
+    assert "Page 1 of 2" in first
+    assert "/ip/8.8.8.4?page=2" in first
+
+    second = client.get("/ip/8.8.8.4", params={"page": 2}).text
+    assert "Page 2 of 2" in second
+    assert "pw0" in second
+    assert "/ip/8.8.8.4?page=1" in second
+
+    assert "Page 2 of 2" in client.get("/ip/8.8.8.4", params={"page": 99}).text
+    assert "Page 1 of 2" in client.get("/ip/8.8.8.4", params={"page": "x"}).text
+
+
+def test_ip_detail_page_handles_invalid_unknown_and_private_addresses(client):
+    assert client.get("/ip/not-an-ip").status_code == 404
+
+    empty = client.get("/ip/8.8.8.8")
+    assert empty.status_code == 200
+    assert "No events recorded for this IP." in empty.text
+    assert "Not in blocklist" in empty.text
+
+    db.record_event("connect", "192.168.1.5")
+    private = client.get("/ip/192.168.1.5").text
+    assert "Only public IPv4 addresses can go in the firewall blocklist." in private
+    assert 'id="ip-block-btn"' not in private
+
+    db.record_event("connect", "2001:db8::1")
+    v6 = client.get("/ip/2001:db8::1")
+    assert v6.status_code == 200
+    assert "2001:db8::1" in v6.text
+    assert 'id="ip-block-btn"' not in v6.text
+
+
+def test_ip_detail_page_hides_admin_buttons_without_admin(client):
+    db.record_event("connect", "8.8.8.8")
+
+    html = client.get("/ip/8.8.8.8").text
+
+    assert 'id="ip-block-btn"' not in html
+    assert 'id="ip-delete-btn"' not in html
+    assert "View In Activity" in html

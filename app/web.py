@@ -1007,12 +1007,22 @@ def _filter_links(
     return prev_url, next_url, export_url
 
 
-def dashboard_page(request: Request, page: str) -> Any:
+def dashboard_page(request: Request, page: str, ip_address: str | None = None) -> Any:
     """Render one of the dashboard's dedicated pages behind the same guards."""
     if setup_required():
         return setup_response()
     if page_requires_auth(request):
         return login_redirect(request)
+    if page == "ip":
+        try:
+            address = ipaddress.ip_address((ip_address or "").strip())
+        except ValueError:
+            return HTMLResponse(
+                "<!doctype html><title>Not found</title><h1>Not found</h1>"
+                "<p>That is not a valid IP address.</p>",
+                status_code=404,
+            )
+        ip_address = str(address)
     nonce = secrets.token_urlsafe(16)
     stats = db.get_summary()
     admin = admin_enabled()
@@ -1046,7 +1056,42 @@ def dashboard_page(request: Request, page: str) -> Any:
     cred_filters["range"] = "any"
     cred_errors: list[str] = []
     cred_filtered = False
-    if page in ("activity", "credentials"):
+    ip_detail: dict[str, Any] | None = None
+    if page == "ip":
+        ip_address = ip_address or ""
+        summary = db.get_ip_summary(ip_address)
+        total = int(summary["total"])
+        pages = max(1, (total + EVENTS_PER_PAGE - 1) // EVENTS_PER_PAGE)
+        try:
+            requested = int(request.query_params.get("page", "1"))
+        except ValueError:
+            requested = 1
+        current = min(max(1, requested), pages)
+        rows, _ = db.get_ip_events(
+            ip_address,
+            limit=EVENTS_PER_PAGE,
+            offset=(current - 1) * EVENTS_PER_PAGE,
+        )
+        ip_path = quote(ip_address, safe="")
+        manually_blocked = db.is_manual_block(ip_address)
+        can_block = address.version == 4 and address.is_global
+        ip_detail = {
+            "ip": ip_address,
+            "path": ip_path,
+            "summary": summary,
+            "total": total,
+            "events": rows,
+            "page": current,
+            "pages": pages,
+            "prev": f"/ip/{ip_path}?page={current - 1}" if current > 1 else None,
+            "next": f"/ip/{ip_path}?page={current + 1}" if current < pages else None,
+            "credentials": db.get_ip_credentials(ip_address),
+            "banners": db.get_ip_banners(ip_address),
+            "manually_blocked": manually_blocked,
+            "can_block": can_block,
+            "in_blocklist": can_block and (total > 0 or manually_blocked),
+        }
+    elif page in ("activity", "credentials"):
         credentials_only = page == "credentials"
         filters, values, errors = _event_filters(
             request, credentials_only=credentials_only
@@ -1113,6 +1158,8 @@ def dashboard_page(request: Request, page: str) -> Any:
         activity_filtered=activity_filtered,
         activity_methods=EVENT_METHODS,
         events_per_page=EVENTS_PER_PAGE,
+        ip_detail=ip_detail,
+        quote=quote,
         credentials=credentials,
         cred_total=cred_total,
         cred_page=cred_page,
@@ -1152,6 +1199,11 @@ def activity_page(request: Request) -> Any:
 @app.get("/credentials", response_class=HTMLResponse)
 def credentials_page(request: Request) -> Any:
     return dashboard_page(request, "credentials")
+
+
+@app.get("/ip/{ip_address}", response_class=HTMLResponse)
+def ip_page(request: Request, ip_address: str) -> Any:
+    return dashboard_page(request, "ip", ip_address=ip_address)
 
 
 @app.get("/feed", response_class=HTMLResponse)
@@ -1209,6 +1261,47 @@ def blocklist(
     else:
         rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
     return PlainTextResponse(blocklist_feed.render_plain(blocklist_feed.select(rows)))
+
+
+def _normalise_block_ip(raw: str) -> str | None:
+    """Only globally routable IPv4 addresses go in the firewall blocklist."""
+    try:
+        address = ipaddress.ip_address(raw.strip())
+    except ValueError:
+        return None
+    if address.version != 4 or not address.is_global:
+        return None
+    return str(address)
+
+
+@app.post("/api/blocklist/{ip}")
+def admin_block_ip(request: Request, ip: str) -> Any:
+    """Admin-only: add an address to the manual blocklist."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    normalized = _normalise_block_ip(ip)
+    if normalized is None:
+        return json_error(400, "only public IPv4 addresses can be blocked")
+    added = db.add_manual_block(normalized)
+    if added:
+        db.record_admin_action(_actor(request), "blocked_ip", normalized)
+    return {"ok": True, "ip": normalized, "blocked": True, "added": added}
+
+
+@app.delete("/api/blocklist/{ip}")
+def admin_unblock_ip(request: Request, ip: str) -> Any:
+    """Admin-only: remove an address from the manual blocklist."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    normalized = _normalise_block_ip(ip)
+    if normalized is None:
+        return json_error(400, "only public IPv4 addresses can be blocked")
+    removed = db.remove_manual_block(normalized)
+    if removed:
+        db.record_admin_action(_actor(request), "unblocked_ip", normalized)
+    return {"ok": True, "ip": normalized, "blocked": False, "removed": removed}
 
 
 @app.delete("/api/events")

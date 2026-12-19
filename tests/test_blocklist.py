@@ -43,6 +43,20 @@ def test_blocklist_rows_respects_limit():
     assert len(db.blocklist_rows(min_events=1, limit=2)) == 2
 
 
+def test_manual_blocks_are_not_cut_off_by_automatic_limit():
+    _many("8.8.8.8", 5)
+    _many("1.1.1.1", 3)
+    assert db.add_manual_block("9.9.9.9") is True
+
+    rows = db.blocklist_rows(min_events=1, window_hours=0, limit=1)
+
+    automatic = [row["ip"] for row in rows if row["ip"] != "9.9.9.9"]
+    assert automatic == ["8.8.8.8"]
+    manual = next(row for row in rows if row["ip"] == "9.9.9.9")
+    assert manual["events"] == 0
+    assert manual["manual"] is True
+
+
 def test_select_drops_invalid_ipv6_and_reserved_addresses():
     rows = [
         {"ip": "8.8.8.8", "events": 5},
@@ -140,3 +154,21 @@ def test_endpoint_default_response_filters_private_and_reserved_addresses():
 def test_endpoint_rejects_negative_threshold():
     with TestClient(web.app) as client:
         assert client.get("/ssh-blocklist.txt", params={"min_events": -1}).status_code == 422
+
+
+def test_manual_blocks_stay_in_both_blocklist_forms():
+    db.record_event("connect", "8.8.8.8")
+    assert db.add_manual_block("1.1.1.1") is True
+    assert db.add_manual_block("1.1.1.1") is False
+    assert db.is_manual_block("1.1.1.1")
+
+    # The manual entry has no events and is below any event threshold, but it
+    # must still reach both the raw text feed and the thresholded CLI rows.
+    assert "1.1.1.1" in db.blocklist_text().splitlines()
+    rows = db.blocklist_rows(min_events=5, window_hours=24)
+    assert [row["ip"] for row in rows] == ["1.1.1.1"]
+    assert rows[0]["events"] == 0
+
+    assert db.remove_manual_block("1.1.1.1") is True
+    assert db.remove_manual_block("1.1.1.1") is False
+    assert "1.1.1.1" not in db.blocklist_text()

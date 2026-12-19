@@ -33,7 +33,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -116,12 +116,25 @@ def _schema_v3(conn: sqlite3.Connection) -> None:
         conn.execute("DELETE FROM events WHERE ip = ?", (value,))
 
 
+def _schema_v4(conn: sqlite3.Connection) -> None:
+    """Manually blocked addresses kept in the blocklist after their events go."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS manual_blocks (
+            ip TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "baseline events and settings schema", _schema_v1),
     (2, "dashboard sessions and admin audit log", _schema_v2),
     (3, "remove events recorded with the unknown placeholder IP", _schema_v3),
+    (4, "manual blocklist entries", _schema_v4),
 )
 
 
@@ -892,9 +905,115 @@ def count_credential_attempts() -> int:
 
 
 def blocklist_text() -> str:
-    """Unique source IPs, one per line, most recently seen first."""
-    rows = _connect().execute("SELECT ip FROM events GROUP BY ip ORDER BY MAX(ts) DESC").fetchall()
+    """Unique source IPs plus manual blocks, one per line, most recent first."""
+    rows = _connect().execute(
+        """
+        SELECT ip FROM (
+            SELECT ip, ts AS seen FROM events
+            UNION ALL
+            SELECT ip, created_at AS seen FROM manual_blocks
+        )
+        GROUP BY ip
+        ORDER BY MAX(seen) DESC, ip ASC
+        """
+    ).fetchall()
     return "".join(f"{r['ip']}\n" for r in rows)
+
+
+def manual_block_ips() -> set[str]:
+    """Addresses an operator added to the blocklist by hand."""
+    return {row["ip"] for row in _connect().execute("SELECT ip FROM manual_blocks")}
+
+
+def is_manual_block(ip: str) -> bool:
+    row = _connect().execute("SELECT 1 FROM manual_blocks WHERE ip = ?", (ip,)).fetchone()
+    return row is not None
+
+
+def add_manual_block(ip: str) -> bool:
+    """Add an address to the manual blocklist. Returns True if it was new."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO manual_blocks (ip, created_at) VALUES (?, ?)",
+            (ip, now_iso()),
+        )
+        return bool(cur.rowcount)
+
+
+def remove_manual_block(ip: str) -> bool:
+    """Remove an address from the manual blocklist. Returns True if removed."""
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM manual_blocks WHERE ip = ?", (ip,))
+        return bool(cur.rowcount)
+
+
+def get_ip_summary(ip: str) -> dict[str, Any]:
+    """Totals and first/last seen times for one source address."""
+    row = _connect().execute(
+        """
+        SELECT COUNT(*) AS total,
+               COALESCE(SUM(event = 'connect'), 0) AS connections,
+               COALESCE(SUM(event IN ('password', 'pubkey')), 0) AS auth_attempts,
+               MIN(ts) AS first_seen,
+               MAX(ts) AS last_seen
+        FROM events
+        WHERE ip = ?
+        """,
+        (ip,),
+    ).fetchone()
+    return dict(row) if row else {
+        "total": 0, "connections": 0, "auth_attempts": 0, "first_seen": None, "last_seen": None,
+    }
+
+
+def get_ip_events(ip: str, limit: int = 25, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+    """One address's events, newest first, plus the total count."""
+    conn = _connect()
+    total_row = conn.execute("SELECT COUNT(*) AS c FROM events WHERE ip = ?", (ip,)).fetchone()
+    total = int(total_row["c"]) if total_row else 0
+    rows = conn.execute(
+        """
+        SELECT id, ts, ip, ip_port, event, username, detail, client_version
+        FROM events
+        WHERE ip = ?
+        ORDER BY id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (ip, max(1, limit), max(0, offset)),
+    ).fetchall()
+    return [dict(row) for row in rows], total
+
+
+def get_ip_credentials(ip: str) -> list[dict[str, Any]]:
+    """Every distinct credential one address tried, most tried first."""
+    rows = _connect().execute(
+        """
+        SELECT event, username, detail, COUNT(*) AS attempts,
+               MIN(ts) AS first_seen, MAX(ts) AS last_seen
+        FROM events
+        WHERE ip = ? AND event IN ('password', 'pubkey')
+        GROUP BY event, username, detail
+        ORDER BY attempts DESC, last_seen DESC
+        """,
+        (ip,),
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_ip_banners(ip: str) -> list[dict[str, Any]]:
+    """Client banners one address sent, most seen first."""
+    rows = _connect().execute(
+        """
+        SELECT client_version AS banner, COUNT(*) AS events,
+               MIN(ts) AS first_seen, MAX(ts) AS last_seen
+        FROM events
+        WHERE ip = ? AND client_version IS NOT NULL AND client_version != ''
+        GROUP BY client_version
+        ORDER BY events DESC, last_seen DESC
+        """,
+        (ip,),
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def blocklist_rows(
@@ -904,24 +1023,27 @@ def blocklist_rows(
 ) -> list[dict[str, Any]]:
     """Per-IP evidence for firewall enforcement, most active first.
 
-    Only addresses with at least ``min_events`` events inside ``window_hours``
-    are returned; ``window_hours <= 0`` considers all recorded history. The
-    caller is responsible for validating the addresses before using them in
-    firewall rules - see ``app/blocklist.py``.
+    Only automatic offenders with at least ``min_events`` events inside
+    ``window_hours`` are returned, and ``limit`` caps only those automatic
+    entries; ``window_hours <= 0`` considers all recorded history. Manual
+    blocks are always returned, independent of ``min_events`` and ``limit``.
+    The caller is responsible for validating the addresses before using them
+    in firewall rules - see ``app/blocklist.py``.
     """
     cutoff = (
         _fmt(datetime.now(UTC) - timedelta(hours=window_hours))
         if window_hours > 0
         else "1970-01-01T00:00:00Z"
     )
-    rows = _connect().execute(
+    conn = _connect()
+    rows = conn.execute(
         """
         SELECT ip,
                COUNT(*) AS events,
                SUM(event IN ('password', 'pubkey')) AS auth_attempts,
                MAX(ts) AS last_seen
         FROM events
-        WHERE ts >= ?
+        WHERE ts >= ? AND ip NOT IN (SELECT ip FROM manual_blocks)
         GROUP BY ip
         HAVING COUNT(*) >= ?
         ORDER BY events DESC, last_seen DESC
@@ -929,7 +1051,40 @@ def blocklist_rows(
         """,
         (cutoff, max(1, min_events), max(1, limit)),
     )
-    return [dict(row) for row in rows]
+    merged = {row["ip"]: dict(row) for row in rows}
+    manual_stats = {
+        row["ip"]: dict(row)
+        for row in conn.execute(
+            """
+            SELECT ip,
+                   COUNT(*) AS events,
+                   SUM(event IN ('password', 'pubkey')) AS auth_attempts,
+                   MAX(ts) AS last_seen
+            FROM events
+            WHERE ts >= ? AND ip IN (SELECT ip FROM manual_blocks)
+            GROUP BY ip
+            """,
+            (cutoff,),
+        )
+    }
+    for manual in conn.execute("SELECT ip, created_at FROM manual_blocks"):
+        stats = manual_stats.get(manual["ip"])
+        if stats is None:
+            merged[manual["ip"]] = {
+                "ip": manual["ip"],
+                "events": 0,
+                "auth_attempts": 0,
+                "last_seen": manual["created_at"],
+                "manual": True,
+            }
+        else:
+            merged[manual["ip"]] = stats
+    ordered = sorted(
+        merged.values(),
+        key=lambda row: (row["events"], row["last_seen"] or ""),
+        reverse=True,
+    )
+    return ordered
 
 
 def _like_pattern(value: str) -> str:
