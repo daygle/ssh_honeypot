@@ -237,16 +237,28 @@ async def start() -> Any:
     if not config.HONEYPOT_ENABLED:
         log.info("honeypot disabled via HONEYPOT_ENABLED")
         return None
+    settings = db.honeypot_settings()
     acceptor = await asyncssh.listen(
         config.HONEYPOT_HOST,
-        config.HONEYPOT_PORT,
+        settings["port"],
         server_factory=DaygleSSHServer,
         server_host_keys=[_load_or_create_host_key()],
-        server_version=config.HONEYPOT_BANNER,
+        server_version=settings["banner"],
     )
     _acceptor = acceptor
-    log.info("honeypot listening on %s:%d", config.HONEYPOT_HOST, config.HONEYPOT_PORT)
+    log.info("honeypot listening on %s:%d", config.HONEYPOT_HOST, settings["port"])
     return acceptor
+
+
+async def restart() -> Any:
+    """Rebind the listener so saved port and banner settings take effect."""
+    global _acceptor
+    old = _acceptor
+    _acceptor = None
+    if old is not None:
+        old.close()
+        await old.wait_closed()
+    return await start()
 
 
 async def stop(acceptor: Any) -> None:

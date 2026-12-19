@@ -1197,3 +1197,99 @@ def test_sort_controls_pager_and_summary_on_a_phone(dashboard):
         finally:
             context.close()
             browser.close()
+
+
+def test_new_dashboard_controls_work_in_browser(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for _ in range(8):
+        _insert_event(
+            "2026-03-05T12:00:00Z", "8.8.4.70", "password", "drilluser", "drillpw"
+        )
+    _insert_event("2026-03-05T12:01:00Z", "8.8.4.70", "connect")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda dialog: dialog.accept())
+            _sign_in(page, dashboard, errors)
+
+            # Trends toggle on the overview.
+            page.goto(dashboard + "/", wait_until="load")
+            trends = page.locator("#trends")
+            assert trends.is_visible()
+            assert trends.locator(".trend-card").count() == 3
+            assert trends.locator(".trend-card").first.locator(".bar").count() == 7
+            trends.locator('a:has-text("30 days")').click()
+            page.wait_for_url(re.compile(r"trend=30"))
+            assert page.locator("#trends .trend-card").first.locator(".bar").count() == 30
+
+            # Credential summary drill-down link filters the table.
+            page.goto(dashboard + "/credentials", wait_until="load")
+            page.locator('#top-usernames a.cred-drill:has-text("drilluser")').first.click()
+            page.wait_for_url(re.compile(r"/credentials\?username=drilluser"))
+            assert "drillpw" in page.locator("#credential-body").inner_text()
+            assert "8 attempts matched" in page.locator("#credentials .panel-head .hint").inner_text()
+
+            # Save and delete a filter.
+            page.fill("#credentials-save-filter-name", "Drill filter")
+            with page.expect_navigation(wait_until="load"):
+                page.click('button[data-save-filter="credentials"]')
+            chip = page.locator('#credentials-saved-filters .saved-chip:has-text("Drill filter")')
+            assert chip.is_visible()
+            assert "username=drilluser" in chip.locator("a").get_attribute("href")
+            chip.locator(".saved-del").click()
+            chip.wait_for(state="detached")
+
+            # Bulk select, block and delete on Activity.
+            page.goto(dashboard + "/activity?ip=8.8.4.70", wait_until="load")
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 9
+            page.locator(".bulk-check").first.check()
+            assert page.locator("#bulk-bar").is_visible()
+            assert "1 selected" in page.locator("#bulk-count").inner_text()
+            with page.expect_navigation(wait_until="load"):
+                page.click("#bulk-block")
+            page.goto(dashboard + "/ip/8.8.4.70", wait_until="load")
+            assert "Manually blocked" in page.locator("#ip-block-status").inner_text()
+
+            page.goto(dashboard + "/activity?ip=8.8.4.70", wait_until="load")
+            page.check("#bulk-all")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#bulk-delete")
+            assert page.locator("#recent-body .empty-row").count() == 1
+
+            # Allowlist and subnet block controls on the IP page and feed.
+            page.goto(dashboard + "/ip/8.8.4.70", wait_until="load")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-allow-btn")
+            assert "Allowlisted" in page.locator("#ip-block-status").inner_text()
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-allow-btn")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-block-btn")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-subnet-btn")
+            assert "Blocked by subnet" in page.locator("#ip-block-status").inner_text()
+            page.goto(dashboard + "/feed", wait_until="load")
+            assert "8.8.4.0/24" in page.locator("#subnet-block-list").inner_text()
+            with page.expect_navigation(wait_until="load"):
+                page.locator('.subnet-remove[data-cidr="8.8.4.0/24"]').click()
+            assert "8.8.4.0/24" not in page.locator("#subnet-block-list").inner_text()
+
+            # Honeypot settings save from the Settings page.
+            page.goto(dashboard + "/settings", wait_until="load")
+            page.fill("#honeypot-port-input", "2223")
+            page.click("#honeypot-save")
+            page.wait_for_selector("#honeypot-status.ok")
+            assert "port 2223" in page.locator("#honeypot-status").inner_text()
+            page.fill("#honeypot-port-input", "22")
+            page.click("#honeypot-save")
+            page.wait_for_selector("#honeypot-status.ok")
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
