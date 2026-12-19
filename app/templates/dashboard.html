@@ -1034,6 +1034,9 @@
       });
     }
     const savedFormat = getPreference(FORMAT_KEY);
+    const savedFormatValid = typeof savedFormat === 'string' && savedFormat.length > 0 &&
+      savedFormat.length <= 64 && !/%(?![YymdHMSZaIp])/.test(savedFormat);
+    if (savedFormatValid) activeDateFormat = savedFormat;
     if (formatSelect && [...formatSelect.options].some((option) => option.value === savedFormat)) {
       formatSelect.value = savedFormat;
       activeDateFormat = formatSelect.value;
@@ -1056,6 +1059,7 @@
       timezoneSelect.value = savedZone;
     }
     const savedRelative = getPreference(RELATIVE_KEY) || DEFAULT_RELATIVE_FORMAT;
+    if (savedRelative === 'compact' || savedRelative === 'verbose') activeRelativeFormat = savedRelative;
     if (relativeSelect && [...relativeSelect.options].some((option) => option.value === savedRelative)) {
       relativeSelect.value = savedRelative;
       activeRelativeFormat = relativeSelect.value;

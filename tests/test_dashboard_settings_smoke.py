@@ -244,6 +244,30 @@ def test_nav_links_stay_reachable_on_a_phone(dashboard):
             browser.close()
 
 
+def test_display_preferences_apply_on_other_pages(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            _open_settings(page)
+            page.select_option("#format-select", "%d/%m/%Y %H:%M:%S %Z")
+            page.select_option("#relative-select", "verbose")
+            page.locator('.topnav a[href="/activity"]').click()
+            page.wait_for_url(re.compile(r"/activity$"))
+            page.wait_for_selector("#utc-clock:has-text('/')")
+            clock = page.locator("#utc-clock").inner_text().strip()
+            assert re.match(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} ", clock), clock
+            assert page.evaluate("activeDateFormat") == "%d/%m/%Y %H:%M:%S %Z"
+            assert page.evaluate("activeRelativeFormat") == "verbose"
+        finally:
+            context.close()
+            browser.close()
+
+
 def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
     from playwright.sync_api import sync_playwright
 
