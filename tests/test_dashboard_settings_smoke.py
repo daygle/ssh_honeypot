@@ -15,6 +15,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -27,6 +28,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 USER = "smoke"
 PASSWORD = "smoke-pass-12345"
+
+SMOKE_DB_PATH = ""
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_BROWSER_SMOKE") != "1",
@@ -42,9 +45,11 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="module")
 def dashboard(tmp_path_factory):
+    global SMOKE_DB_PATH
     port = _free_port()
     work = tmp_path_factory.mktemp("dashboard-browser")
     log_path = work / "app.log"
+    SMOKE_DB_PATH = str(work / "honeypot.db")
     env = os.environ.copy()
     env.update(
         {
@@ -264,6 +269,33 @@ def test_display_preferences_apply_on_other_pages(dashboard):
             assert re.match(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} ", clock), clock
             assert page.evaluate("activeDateFormat") == "%d/%m/%Y %H:%M:%S %Z"
             assert page.evaluate("activeRelativeFormat") == "verbose"
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_credentials_timestamps_use_saved_display_preferences(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sqlite3.connect(SMOKE_DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO events (ts, ip, event, username, detail) VALUES (?, ?, ?, ?, ?)",
+            ("2026-02-15T14:03:22Z", "203.0.113.9", "password", "root", "guess"),
+        )
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            _open_settings(page)
+            page.select_option("#format-select", "%d/%m/%Y %H:%M:%S %Z")
+            page.locator('.topnav a[href="/credentials"]').click()
+            page.wait_for_url(re.compile(r"/credentials$"))
+            cell = page.locator('#credential-body [data-ts="2026-02-15T14:03:22Z"]')
+            cell.wait_for()
+            assert cell.inner_text().strip() == "15/02/2026 14:03:22 UTC"
         finally:
             context.close()
             browser.close()

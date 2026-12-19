@@ -755,7 +755,7 @@
           <tbody id="credential-body">
             {% for e in credentials %}
             <tr>
-              <td class="mono muted" data-label="Time">{{ e.ts.replace('T', ' ').replace('Z', '') }}</td>
+              <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
               <td class="mono" data-label="IP">{{ e.ip }}</td>
               <td data-label="Method"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
               <td class="mono" data-label="Username">{{ e.username or '-' }}</td>
@@ -1081,7 +1081,7 @@
     renderFeed(currentFeed);
     // The admin audit list is rendered server-side with DATE_FORMAT and has no
     // JSON feed to redraw, so its stamps are re-formatted in place.
-    document.querySelectorAll('#admin-actions [data-ts]').forEach((el) => {
+    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts]').forEach((el) => {
       el.textContent = fmtTs(el.dataset.ts);
     });
   }
