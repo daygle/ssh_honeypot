@@ -341,7 +341,7 @@ def test_stale_cached_basic_credentials_cannot_lock_the_sign_in_form(client, mon
             # Signed out, so: redirect to the form, never a 429 JSON body.
             assert client.get("/", headers=stale, follow_redirects=False).status_code == 303
             assert (
-                client.get("/ssh-blocklist.txt", headers=stale, follow_redirects=False).status_code
+                client.get("/export.csv", headers=stale, follow_redirects=False).status_code
                 == 303
             )
 

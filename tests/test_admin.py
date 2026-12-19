@@ -297,7 +297,10 @@ class TestAdminAuthGate:
 
         assert c.get("/api/stats").status_code == 401
         assert c.get("/api/ips").status_code == 401
-        assert c.get("/ssh-blocklist.txt", follow_redirects=False).status_code == 303
+        # The blocklist is a public feed: no sign-in needed.
+        blocklist = c.get("/ssh-blocklist.txt", follow_redirects=False)
+        assert blocklist.status_code == 200
+        assert blocklist.headers["content-type"].startswith("text/plain")
         assert c.get("/export.csv", follow_redirects=False).status_code == 303
         assert c.request("DELETE", "/api/events/all").status_code == 401
 

@@ -34,10 +34,10 @@
     <label for="username">Admin username</label>
     <input id="username" name="username" type="text" minlength="1" maxlength="64" required autocomplete="username" autofocus>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" minlength="12" maxlength="1024" required autocomplete="new-password">
-    <p class="help">Use at least 12 characters. Your password is stored as a salted hash.</p>
+    <input id="password" name="password" type="password" minlength="{{ password_min_length }}" maxlength="1024" required autocomplete="new-password">
+    <p class="help">Use at least {{ password_min_length }} characters. Your password is stored as a salted hash.</p>
     <label for="password_confirm">Confirm password</label>
-    <input id="password_confirm" name="password_confirm" type="password" minlength="12" maxlength="1024" required autocomplete="new-password">
+    <input id="password_confirm" name="password_confirm" type="password" minlength="{{ password_min_length }}" maxlength="1024" required autocomplete="new-password">
     <button type="submit">Create admin account</button>
   </form>
   <p class="secure">For remote setup, use HTTPS or a trusted private network.</p>

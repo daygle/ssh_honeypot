@@ -118,7 +118,7 @@ host: without it there is no way back from a migration you regret.
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
 3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and the next start after it expires writes a new one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
-4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or in the settings drawer when the nav is collapsed on a phone, to end the session. To read the IP list in the browser open `http://your-server:8080/ssh-blocklist.txt` while signed in; a firewall consumes the `blocklist` CLI instead (see [Blocklist enforcement](#blocklist-enforcement)).
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or in the settings drawer when the nav is collapsed on a phone, to end the session. To read the IP list open `http://your-server:8080/ssh-blocklist.txt`; it needs no sign-in. A firewall can also consume the `blocklist` CLI (see [Blocklist enforcement](#blocklist-enforcement)).
 
 ## Development
 
@@ -160,6 +160,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
 | `AUTH_CACHE_SECONDS` | `60` | Cache lifetime for successful Basic-auth headers |
 | `SESSION_TTL_HOURS` | `12` | How long a dashboard sign-in lasts before the session expires |
+| `PASSWORD_MIN_LENGTH` | `12` | Default minimum dashboard admin password length at setup and on change (clamped to 8–128); the dashboard settings drawer can override it and saves the value in the database |
 | `RETENTION_AUTO_PURGE` | `1` | Enforce the retention window and disk guard in the background (upgraded databases default to a 0-day window until configured) |
 | `RETENTION_CHECK_MINUTES` | `60` | Background retention interval |
 | `DB_MAX_MB` | `1024` | Delete oldest events above this database size (0 disables) |
@@ -290,16 +291,10 @@ maintenance CLI, run on the Docker host:
   and applies the result to an nftables set (setup below). It needs no open HTTP
   port and no dashboard credentials.
 
-`GET /ssh-blocklist.txt` is a dashboard view, not a feed. It sits behind the
-same sign-in as the rest of the dashboard, so an unauthenticated request is
-redirected to `/login` instead of returning addresses. Signed in it returns
-every address ever seen, or the threshold-filtered list with
-`?min_events=5&window_hours=24`. Basic auth with an admin account works from a
-script, but those credentials also manage the dashboard and cannot be scoped, so
-do not hand them to a firewall. There is deliberately no separate read-only feed
-token: it would add a second stored, rotated, rate-limited credential for a list
-the host can already generate locally, and the CLI plus timer covers the
-firewall without exposing the dashboard at all.
+`GET /ssh-blocklist.txt` is a public plain-text feed and needs no password. It
+returns every address ever seen, or the threshold-filtered list with
+`?min_events=5&window_hours=24`. Restrict it at the reverse proxy if you do not
+want it public. The list holds only addresses that already reached the host.
 
 Only globally routable IPv4 addresses are emitted. Invalid rows, IPv6 and
 private, loopback or documentation ranges are dropped before rendering, so a

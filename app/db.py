@@ -996,6 +996,40 @@ def set_retention_days(days: int) -> None:
         )
 
 
+PASSWORD_MIN_LENGTH_FLOOR = 8
+PASSWORD_MIN_LENGTH_CEILING = 128
+
+
+def password_min_length() -> int:
+    """Admin password minimum length, persisted in app_settings.
+
+    Falls back to config.PASSWORD_MIN_LENGTH when no value is stored, so the
+    environment variable acts as the default and the dashboard can override it.
+    """
+    row = _connect().execute(
+        "SELECT value FROM app_settings WHERE key = 'password_min_length'"
+    ).fetchone()
+    if not row or not row["value"]:
+        return config.PASSWORD_MIN_LENGTH
+    try:
+        value = int(row["value"])
+    except ValueError:
+        return config.PASSWORD_MIN_LENGTH
+    return min(PASSWORD_MIN_LENGTH_CEILING, max(PASSWORD_MIN_LENGTH_FLOOR, value))
+
+
+def set_password_min_length(length: int) -> int:
+    """Persist the admin password minimum length; returns the clamped value."""
+    value = min(PASSWORD_MIN_LENGTH_CEILING, max(PASSWORD_MIN_LENGTH_FLOOR, int(length)))
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('password_min_length', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(value),),
+        )
+    return value
+
+
 def count_events_older_than_days(days: int) -> int:
     """How many events are older than `days` days (for retention UI)."""
     if days <= 0:

@@ -64,6 +64,9 @@ AUTH_CACHE_SECONDS = max(0, _int("AUTH_CACHE_SECONDS", 60))
 # HttpOnly cookie. Sessions expire after this many hours; signing out or expiry
 # deletes the row, so a copied cookie stops working.
 SESSION_TTL_HOURS = max(1, _int("SESSION_TTL_HOURS", 12))
+# Minimum length for the dashboard admin password at setup and on change.
+# Clamped to 8-128 so the setting cannot make an empty or trivial password.
+PASSWORD_MIN_LENGTH = min(128, max(8, _int("PASSWORD_MIN_LENGTH", 12)))
 
 # First-run setup -----------------------------------------------------------
 # The one-time setup token expires after this many minutes. The token is also
