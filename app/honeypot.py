@@ -47,8 +47,15 @@ def _normalize_ip(raw: str) -> str:
 def _peer(conn: Any) -> tuple[str, int | None]:
     peer = conn.get_extra_info("peername")
     if isinstance(peer, tuple) and len(peer) >= 2:
-        return _normalize_ip(str(peer[0])), int(peer[1])
-    return (str(peer) if peer else "unknown"), None
+        host = _normalize_ip(str(peer[0]))
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            # A peer that is not an IP address must never become an event row:
+            # the blocklist and the dashboard expect addresses only.
+            return "unknown", None
+        return host, int(peer[1])
+    return "unknown", None
 
 
 def _client_version(conn: Any) -> str | None:
@@ -119,6 +126,12 @@ class DaygleSSHServer(asyncssh.SSHServer):
     def connection_made(self, conn: Any) -> None:
         self._conn = conn
         self._ip, self._port = _peer(conn)
+        if self._ip == "unknown":
+            # No usable peer address: drop the connection without recording it,
+            # so "unknown" can never appear in the IP lists or the blocklist.
+            log.warning("connection without a valid peer address; closing")
+            conn.close()
+            return
         self._counted = _reserve(self._ip)
         if not self._counted:
             metrics.inc("connections_rejected_total")
@@ -182,6 +195,8 @@ class DaygleSSHServer(asyncssh.SSHServer):
         return False
 
     def _record(self, event: str, username: str, detail: str) -> None:
+        if self._ip == "unknown":
+            return
         try:
             db.submit_event(
                 event,
