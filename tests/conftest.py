@@ -17,6 +17,7 @@ def fresh_db():
     with db._connect() as conn:
         conn.execute("DELETE FROM events")
         conn.execute("DELETE FROM admin_actions")
+        conn.execute("DELETE FROM manual_blocks")
         conn.execute("DELETE FROM app_settings")
         conn.execute("INSERT INTO app_settings (key, value) VALUES ('admin_setup', 'complete')")
     yield

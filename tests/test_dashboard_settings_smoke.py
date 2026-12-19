@@ -881,3 +881,94 @@ def test_live_refresh_updates_activity_pager_when_total_grows(dashboard):
         finally:
             context.close()
             browser.close()
+
+
+def test_ip_detail_page_links_block_unblock_and_delete(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    _insert_event(
+        "2026-02-15T10:00:00Z", "8.8.4.4", "password", "iproot", "ipdetailpw", "SSH-2.0-IPBanner"
+    )
+    _insert_event("2026-02-15T10:00:05Z", "8.8.4.4", "connect", banner="SSH-2.0-IPBanner")
+    _insert_event("2026-02-15T10:01:00Z", "8.8.4.5", "connect", banner="SSH-2.0-DeleteBanner")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda dialog: dialog.accept())
+            _sign_in(page, dashboard, errors)
+
+            # IP links on the Activity page lead to the detail page.
+            page.goto(dashboard + "/activity?ip=8.8.4.4", wait_until="load")
+            page.locator('#recent-body a.ip-link[href="/ip/8.8.4.4"]').first.click()
+            page.wait_for_url(re.compile(r"/ip/8\.8\.4\.4$"))
+            detail = page.locator("#ip-detail")
+            assert "2 events · 1 banner · 1 credential" in detail.inner_text()
+            assert "ipdetailpw" in detail.inner_text()
+            assert "SSH-2.0-IPBanner" in detail.inner_text()
+            assert "In blocklist feed" in page.locator("#ip-block-status").inner_text()
+
+            block = page.locator("#ip-block-btn")
+            assert block.inner_text().strip() == "Block IP"
+            block.click()
+            page.wait_for_selector('#ip-block-btn:has-text("Unblock IP")')
+            assert "Manually blocked" in page.locator("#ip-block-status").inner_text()
+            blocklist = page.evaluate("async () => (await fetch('/ssh-blocklist.txt')).text()")
+            assert "8.8.4.4" in blocklist.splitlines()
+
+            page.locator("#ip-block-btn").click()
+            page.wait_for_selector('#ip-block-status:has-text("In blocklist feed")')
+            assert page.locator("#ip-block-btn").inner_text().strip() == "Block IP"
+
+            # Delete from another IP's page removes its events and returns to Activity.
+            page.goto(dashboard + "/ip/8.8.4.5", wait_until="load")
+            page.locator("#ip-delete-btn").click()
+            page.wait_for_url(re.compile(r"/activity$"))
+            with sqlite3.connect(SMOKE_DB_PATH) as conn:
+                remaining = conn.execute(
+                    "SELECT COUNT(*) FROM events WHERE ip = '8.8.4.5'"
+                ).fetchone()[0]
+            assert remaining == 0
+            page.goto(dashboard + "/ip/8.8.4.5", wait_until="load")
+            assert "No events recorded for this IP." in page.locator("#ip-detail").inner_text()
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_ip_detail_page_fits_on_a_phone(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    _insert_event("2026-02-15T11:00:00Z", "8.8.4.6", "connect", banner="SSH-2.0-PhoneBanner")
+    _insert_event(
+        "2026-02-15T11:00:01Z", "8.8.4.6", "pubkey", "phoneuser",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPhoneKey", "SSH-2.0-PhoneBanner",
+    )
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+            page.goto(dashboard + "/ip/8.8.4.6", wait_until="load")
+            assert page.locator("#ip-detail").is_visible()
+            assert page.locator("#ip-block-btn").is_visible()
+            assert page.locator("#ip-delete-btn").is_visible()
+            for selector in ("#ip-banners-body", "#ip-credentials-body", "#ip-timeline-body"):
+                assert page.locator(selector).is_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            for selector in ("#ip-block-btn", "#ip-delete-btn", '.head-actions a[href^="/activity"]'):
+                box = page.locator(selector).bounding_box()
+                assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
