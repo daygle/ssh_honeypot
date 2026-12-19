@@ -999,11 +999,16 @@
 
   function initializePreferences() {
     // Older links and bookmarks used /#settings for the drawer; that section is
-    // now its own page.
-    if (location.hash === '#settings' && PAGE !== 'settings') {
-      location.replace('/settings');
-      return;
+    // now its own page. A same-page hash change does not rerun this script, so
+    // watch for it as well.
+    function redirectLegacySettings() {
+      if (location.hash === '#settings' && PAGE !== 'settings') {
+        location.replace('/settings');
+      }
     }
+    redirectLegacySettings();
+    window.addEventListener('hashchange', redirectLegacySettings);
+    if (PAGE !== 'settings' && location.hash === '#settings') return;
     $('#reset-prefs')?.addEventListener('click', (e) => {
       e.preventDefault();
       localStorage.removeItem(FORMAT_KEY);
