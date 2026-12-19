@@ -367,13 +367,13 @@ def test_blocklist_is_public_without_a_session(client, monkeypatch):
     """The blocklist is a public feed: no cookie, Basic auth or sign-in needed."""
     monkeypatch.setattr(config, "WEB_ADMIN_USER", "admin")
     monkeypatch.setattr(config, "WEB_ADMIN_PASS", "secret")
-    db.record_event("connect", "203.0.113.9")
+    db.record_event("connect", "8.8.8.8")
 
     res = client.get("/ssh-blocklist.txt", follow_redirects=False)
 
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/plain")
-    assert res.text.splitlines() == ["203.0.113.9"]
+    assert res.text.splitlines() == ["8.8.8.8"]
     # The rest of the dashboard data still requires sign-in.
     assert client.get("/", follow_redirects=False).status_code == 303
     assert client.get("/export.csv", follow_redirects=False).status_code == 303

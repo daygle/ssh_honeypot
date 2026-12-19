@@ -125,6 +125,18 @@ def test_endpoint_filters_only_when_a_threshold_is_given():
         assert set(wide.text.splitlines()) == {"8.8.8.8", "1.1.1.1"}
 
 
+def test_endpoint_default_response_filters_private_and_reserved_addresses():
+    _many("8.8.8.8", 1)
+    _many("192.168.1.50", 1)
+    _many("127.0.0.1", 1)
+    _many("203.0.113.9", 1)
+    _many("not-an-ip", 1)
+
+    with TestClient(web.app) as client:
+        raw = client.get("/ssh-blocklist.txt")
+        assert raw.text == "8.8.8.8\n"
+
+
 def test_endpoint_rejects_negative_threshold():
     with TestClient(web.app) as client:
         assert client.get("/ssh-blocklist.txt", params={"min_events": -1}).status_code == 422

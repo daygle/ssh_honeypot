@@ -967,13 +967,16 @@ def blocklist(
     This route is public and needs no sign-in, so a firewall or script can
     fetch the list directly. The host firewall can also consume
     ``python -m app.maintenance blocklist`` (see ``deploy/blocklist-sync.sh``).
-    The default (no ``min_events``) returns every address ever seen; ``min_events``
-    (and optionally ``window_hours``) narrows it to repeated sources, with
-    non-routable addresses removed by the same validation the CLI uses.
+    The default (no ``min_events``) returns every address ever seen, most recent
+    first; ``min_events`` (and optionally ``window_hours``) narrows it to
+    repeated sources. Both forms keep only globally routable IPv4 addresses,
+    using the same validation as the CLI, so private and loopback ranges are
+    never emitted for a firewall to block.
     """
     if min_events <= 0:
-        return PlainTextResponse(db.blocklist_text())
-    rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
+        rows = [{"ip": line} for line in db.blocklist_text().splitlines() if line]
+    else:
+        rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
     return PlainTextResponse(blocklist_feed.render_plain(blocklist_feed.select(rows)))
 
 
