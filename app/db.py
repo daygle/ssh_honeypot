@@ -7,10 +7,12 @@ cron job and nothing to truncate/reinsert.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import csv
 import io
 import ipaddress
+import json
 import logging
 import os
 import secrets
@@ -33,7 +35,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -128,6 +130,13 @@ def _schema_v4(conn: sqlite3.Connection) -> None:
     )
 
 
+def _schema_v5(conn: sqlite3.Connection) -> None:
+    """Indexes for keyset paging and sorting on time, IP and event type."""
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ts_id ON events (ts, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_ip_id ON events (ip, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_event_id ON events (event, id)")
+
+
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
@@ -135,6 +144,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (2, "dashboard sessions and admin audit log", _schema_v2),
     (3, "remove events recorded with the unknown placeholder IP", _schema_v3),
     (4, "manual blocklist entries", _schema_v4),
+    (5, "keyset paging indexes on time, IP and event type", _schema_v5),
 )
 
 
@@ -222,6 +232,9 @@ TS_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # Attacker-controlled strings are capped so a single client cannot bloat the
 # database (or the dashboard) with megabyte-sized usernames or banners.
 MAX_FIELD_LEN = 512
+# A cursor key holds one clipped field (at most MAX_FIELD_LEN code points).
+# UTF-8 JSON plus base64 stays under 4 KB for that worst case.
+MAX_CURSOR_LEN = 4096
 
 # Default event-retention window for a brand-new database, in days. Databases
 # that already existed before retention was configured stay at 0 (opt-in) so an
@@ -904,6 +917,64 @@ def count_credential_attempts() -> int:
     return int(row["c"]) if row else 0
 
 
+def get_credential_summary(limit: int = 5) -> dict[str, list[dict[str, Any]]]:
+    """Most tried usernames, passwords/keys, and username/password pairs.
+
+    Only password and public-key attempts with a non-empty value are counted.
+    Each list is ordered by count descending, then value ascending, and holds
+    at most ``limit`` rows.
+    """
+    limit = max(1, limit)
+    conn = _connect()
+    usernames = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT username AS value, COUNT(*) AS count
+            FROM events
+            WHERE event IN ('password', 'pubkey')
+              AND username IS NOT NULL AND username != ''
+            GROUP BY username
+            ORDER BY count DESC, value ASC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    ]
+    passwords = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT detail AS value, COUNT(*) AS count
+            FROM events
+            WHERE event IN ('password', 'pubkey')
+              AND detail IS NOT NULL AND detail != ''
+            GROUP BY detail
+            ORDER BY count DESC, value ASC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    ]
+    pairs = [
+        dict(row)
+        for row in conn.execute(
+            """
+            SELECT username, detail, COUNT(*) AS count
+            FROM events
+            WHERE event IN ('password', 'pubkey')
+              AND username IS NOT NULL AND username != ''
+              AND detail IS NOT NULL AND detail != ''
+            GROUP BY username, detail
+            ORDER BY count DESC, username ASC, detail ASC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+    ]
+    return {"usernames": usernames, "passwords": passwords, "pairs": pairs}
+
+
 def blocklist_text() -> str:
     """Unique source IPs plus manual blocks, one per line, most recent first."""
     rows = _connect().execute(
@@ -966,22 +1037,50 @@ def get_ip_summary(ip: str) -> dict[str, Any]:
     }
 
 
-def get_ip_events(ip: str, limit: int = 25, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
-    """One address's events, newest first, plus the total count."""
+def get_ip_events_page(
+    ip: str,
+    limit: int = 25,
+    cursor_id: int | None = None,
+    backward: bool = False,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """One address's events, newest row id first, plus total and more flag.
+
+    Pages are keyed by the row id instead of an OFFSET. ``backward`` asks for
+    the page before ``cursor_id``; rows still come back newest first. The
+    boolean is true when another page exists in the query direction.
+    """
     conn = _connect()
     total_row = conn.execute("SELECT COUNT(*) AS c FROM events WHERE ip = ?", (ip,)).fetchone()
     total = int(total_row["c"]) if total_row else 0
-    rows = conn.execute(
-        """
-        SELECT id, ts, ip, ip_port, event, username, detail, client_version
-        FROM events
-        WHERE ip = ?
-        ORDER BY id DESC
-        LIMIT ? OFFSET ?
-        """,
-        (ip, max(1, limit), max(0, offset)),
-    ).fetchall()
-    return [dict(row) for row in rows], total
+    params: list[Any] = [ip]
+    clause = ""
+    reverse = bool(backward and cursor_id is not None)
+    if cursor_id is not None:
+        op = ">" if reverse else "<"
+        clause = f" AND id {op} ?"  # nosec B608
+        params.append(cursor_id)
+    order = "ASC" if reverse else "DESC"
+    fetch_limit = max(1, limit)
+    select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events WHERE ip = ?{clause} ORDER BY id {order} LIMIT ?"  # nosec B608  # noqa: S608
+    rows = conn.execute(select_sql, [*params, fetch_limit + 1]).fetchall()
+    has_more = len(rows) > fetch_limit
+    result = [dict(row) for row in rows[:fetch_limit]]
+    if reverse:
+        result.reverse()
+    return result, total, has_more
+
+
+def get_ip_events(
+    ip: str,
+    limit: int = 25,
+    cursor_id: int | None = None,
+    backward: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    """One address's events and total count, without the more flag."""
+    rows, total, _ = get_ip_events_page(
+        ip, limit=limit, cursor_id=cursor_id, backward=backward
+    )
+    return rows, total
 
 
 def get_ip_credentials(ip: str) -> list[dict[str, Any]]:
@@ -1142,24 +1241,138 @@ def count_events(
     return int(row["c"]) if row else 0
 
 
-def query_events(
+EVENT_SORT_COLUMNS: dict[str, str] = {
+    "time": "ts",
+    "ip": "ip",
+    "username": "COALESCE(username, '')",
+}
+
+
+def _cursor_key(sort: str, row: dict[str, Any]) -> str:
+    if sort == "time":
+        return str(row.get("ts") or "")
+    if sort == "username":
+        return str(row.get("username") or "")
+    return str(row.get("ip") or "")
+
+
+def encode_event_cursor(sort: str, direction: str, row: dict[str, Any]) -> str:
+    """Opaque cursor pointing at one row for the given sort order."""
+    payload = {"s": sort, "d": direction, "k": _cursor_key(sort, row), "i": int(row["id"])}
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_event_cursor(token: str, sort: str, direction: str) -> dict[str, Any] | None:
+    """Decode a cursor, or return None when it is malformed or for another sort."""
+    token = (token or "").strip()
+    if not token or len(token) > MAX_CURSOR_LEN:
+        return None
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("s") != sort or payload.get("d") != direction:
+        return None
+    key = payload.get("k")
+    row_id = payload.get("i")
+    if not isinstance(key, str) or not isinstance(row_id, int) or isinstance(row_id, bool):
+        return None
+    return {"key": key, "id": row_id}
+
+
+def encode_id_cursor(row_id: int) -> str:
+    """Opaque row-id cursor for the IP timeline."""
+    raw = json.dumps({"i": int(row_id)}, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_id_cursor(token: str) -> int | None:
+    token = (token or "").strip()
+    if not token or len(token) > 128:
+        return None
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    row_id = payload.get("i")
+    if not isinstance(row_id, int) or isinstance(row_id, bool):
+        return None
+    return row_id
+
+
+def query_events_page(
     filters: dict[str, str] | None = None,
     limit: int = 25,
-    offset: int = 0,
     credentials_only: bool = False,
-) -> tuple[list[dict[str, Any]], int]:
-    """Filtered events, newest first, plus the total matched count."""
+    sort: str = "time",
+    direction: str = "desc",
+    cursor: dict[str, Any] | None = None,
+    backward: bool = False,
+) -> tuple[list[dict[str, Any]], int, bool]:
+    """Filtered events in the requested order, plus total and more flag.
+
+    Pages are keyed by (sort value, id) instead of an OFFSET. ``cursor`` is a
+    boundary row from ``decode_event_cursor``. Set ``backward`` to fetch the
+    page before that boundary; rows come back in the normal sort order. The
+    boolean is true when another page exists in the query direction.
+    """
+    if sort not in EVENT_SORT_COLUMNS:
+        sort = "time"
+    direction = "asc" if direction == "asc" else "desc"
     where, params = _event_where(filters, credentials_only=credentials_only)
     conn = _connect()
     count_sql = f"SELECT COUNT(*) AS c FROM events{where}"  # nosec B608  # noqa: S608
     total_row = conn.execute(count_sql, params).fetchone()
     total = int(total_row["c"]) if total_row else 0
-    select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events{where} ORDER BY id DESC LIMIT ? OFFSET ?"  # nosec B608  # noqa: S608
-    rows = conn.execute(
-        select_sql,
-        [*params, max(1, limit), max(0, offset)],
-    ).fetchall()
-    return [dict(row) for row in rows], total
+    column = EVENT_SORT_COLUMNS[sort]
+    clauses = where
+    query_params: list[Any] = list(params)
+    reverse = bool(backward and cursor is not None)
+    if cursor is not None:
+        op = "<" if direction == "desc" else ">"
+        if reverse:
+            op = ">" if op == "<" else "<"
+        cursor_clause = f"({column} {op} ? OR ({column} = ? AND id {op} ?))"  # nosec B608
+        clauses += (" AND " if clauses else " WHERE ") + cursor_clause
+        query_params.extend([cursor["key"], cursor["key"], cursor["id"]])
+    order_dir = direction.upper()
+    if reverse:
+        order_dir = "ASC" if order_dir == "DESC" else "DESC"
+    fetch_limit = max(1, limit)
+    select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events{clauses} ORDER BY {column} {order_dir}, id {order_dir} LIMIT ?"  # nosec B608  # noqa: S608
+    rows = conn.execute(select_sql, [*query_params, fetch_limit + 1]).fetchall()
+    has_more = len(rows) > fetch_limit
+    result = [dict(row) for row in rows[:fetch_limit]]
+    if reverse:
+        result.reverse()
+    return result, total, has_more
+
+
+def query_events(
+    filters: dict[str, str] | None = None,
+    limit: int = 25,
+    credentials_only: bool = False,
+    sort: str = "time",
+    direction: str = "desc",
+    cursor: dict[str, Any] | None = None,
+    backward: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filtered events and total matched count, without the more flag."""
+    rows, total, _ = query_events_page(
+        filters,
+        limit=limit,
+        credentials_only=credentials_only,
+        sort=sort,
+        direction=direction,
+        cursor=cursor,
+        backward=backward,
+    )
+    return rows, total
 
 
 def _csv_safe(value: Any) -> Any:

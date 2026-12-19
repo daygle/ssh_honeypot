@@ -21,7 +21,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -863,7 +863,8 @@ def test_live_refresh_updates_activity_pager_when_total_grows(dashboard):
             pager.locator('a:has-text("Older")').wait_for(timeout=5000)
             assert pager.is_visible()
             assert "Page 1 of 2" in pager.inner_text()
-            assert pager.locator('a:has-text("Older")').get_attribute("href") == "/activity?page=2"
+            older_href = pager.locator('a:has-text("Older")').get_attribute("href")
+            assert older_href.startswith("/activity?page=2&cursor=")
             hint = page.locator("#activity-hint").inner_text()
             assert "26 events" in hint
             assert "Live updates paused" not in hint
@@ -968,6 +969,230 @@ def test_ip_detail_page_fits_on_a_phone(dashboard):
             for selector in ("#ip-block-btn", "#ip-delete-btn", '.head-actions a[href^="/activity"]'):
                 box = page.locator(selector).bounding_box()
                 assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def _credential_rows(page, body: str = "#credential-body") -> list[list[str]]:
+    rows: list[list[str]] = []
+    for tr in page.locator(f"{body} tr:not(.empty-row)").all():
+        rows.append([tr.locator("td").nth(i).inner_text().strip() for i in range(4)])
+    return rows
+
+
+def test_credential_summary_layout_on_desktop_and_phone(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for _ in range(7):
+        _insert_event("2026-03-02T09:00:00Z", "198.51.100.201", "password", "sumuser", "sumpw")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            desktop = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+            page = desktop.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+            page.goto(dashboard + "/credentials", wait_until="load")
+            summary = page.locator("#credential-summary")
+            assert summary.is_visible()
+            assert "Most Tried" in summary.inner_text()
+            assert "sumuser" in page.locator("#top-usernames").inner_text()
+            assert "sumpw" in page.locator("#top-passwords").inner_text()
+            assert "sumuser / sumpw" in page.locator("#top-pairs").inner_text()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            # The phone sort controls are hidden when the headers are visible.
+            assert page.locator("#credentials-sort").is_hidden()
+            assert errors == []
+            desktop.close()
+
+            phone = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
+            page = phone.new_page()
+            errors = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+            _insert_event(
+                "2026-03-02T09:05:00Z", "198.51.100.202", "password", "longuser",
+                "a-very-long-password-that-must-truncate-on-a-phone-screen",
+            )
+            page.goto(dashboard + "/credentials", wait_until="load")
+            summary = page.locator("#credential-summary")
+            assert summary.is_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            # The three summary columns stack in one column on a phone.
+            tops = []
+            for selector in ("#top-usernames", "#top-passwords", "#top-pairs"):
+                box = page.locator(selector).bounding_box()
+                assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
+                tops.append(box["y"])
+            assert tops == sorted(tops) and len(set(tops)) == 3
+            for selector in ("#credentials-sort", "#credentials-dir", "#credentials-per-page"):
+                assert page.locator(selector).is_visible()
+            assert errors == []
+            phone.close()
+        finally:
+            browser.close()
+
+
+def test_sort_headers_and_page_size_on_desktop(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for ip, user in (
+        ("198.51.100.211", "zed"), ("198.51.100.212", "amy"), ("198.51.100.213", "bob")
+    ):
+        _insert_event("2026-03-02T10:00:00Z", ip, "password", user, "dsktsortpw")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+            page.goto(dashboard + "/credentials?credential=dsktsortpw", wait_until="load")
+
+            page.locator('#credentials thead a:has-text("Source IP")').click()
+            page.wait_for_url(re.compile(r"sort=ip"))
+            ips = [row[1] for row in _credential_rows(page)]
+            assert ips == ["198.51.100.211", "198.51.100.212", "198.51.100.213"]
+            assert "IP A-Z" in page.locator("#credentials .panel-head .hint").inner_text()
+
+            page.locator('#credentials thead a:has-text("Source IP")').click()
+            page.wait_for_url(re.compile(r"dir=desc"))
+            ips = [row[1] for row in _credential_rows(page)]
+            assert ips == ["198.51.100.213", "198.51.100.212", "198.51.100.211"]
+            assert "IP Z-A" in page.locator("#credentials .panel-head .hint").inner_text()
+
+            page.locator('#credentials thead a:has-text("Username")').click()
+            page.wait_for_url(re.compile(r"sort=username"))
+            users = [row[3] for row in _credential_rows(page)]
+            assert users == ["amy", "bob", "zed"]
+            active = page.locator("#credentials thead a.sort-link.active")
+            assert active.inner_text().strip().startswith("Username")
+
+            page.select_option("#credentials-per-page", "50")
+            page.click("#credentials button[type=submit]")
+            page.wait_for_url(re.compile(r"per_page=50"))
+            assert "sort=username" in page.url
+            assert len(_credential_rows(page)) == 3
+            assert page.locator("#credentials-per-page").input_value() == "50"
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_cursor_pager_on_activity_and_credentials_desktop(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    start = datetime(2026, 3, 3, 12, 0, 0, tzinfo=UTC)
+    for i in range(28):
+        ts = (start + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _insert_event(ts, "198.51.100.220", "password", f"pguser{i:02d}", f"pgpw{i:02d}")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+
+            page.goto(dashboard + "/activity?ip=198.51.100.220", wait_until="load")
+            pager = page.locator("#activity-pager")
+            assert pager.is_visible() and "Page 1 of 2" in pager.inner_text()
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 25
+            pager.locator('a:has-text("Older")').click()
+            page.wait_for_url(re.compile(r"page=2&cursor="))
+            assert "Page 2 of 2" in pager.inner_text()
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 3
+            assert "pguser00" in page.locator("#recent-body").inner_text()
+            pager.locator('a:has-text("Newer")').click()
+            page.wait_for_url(re.compile(r"page=1&cursor=.*back=1"))
+            assert "Page 1 of 2" in pager.inner_text()
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 25
+            assert "pguser00" not in page.locator("#recent-body").inner_text()
+
+            page.goto(dashboard + "/credentials?ip=198.51.100.220", wait_until="load")
+            pager = page.locator("#credentials .pager")
+            assert pager.is_visible() and "Page 1 of 2" in pager.inner_text()
+            assert len(_credential_rows(page)) == 25
+            pager.locator('a:has-text("Older")').click()
+            page.wait_for_url(re.compile(r"page=2&cursor="))
+            assert "Page 2 of 2" in pager.inner_text()
+            assert len(_credential_rows(page)) == 3
+            pager.locator('a:has-text("Newer")').click()
+            page.wait_for_url(re.compile(r"page=1&cursor=.*back=1"))
+            assert len(_credential_rows(page)) == 25
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_sort_controls_pager_and_summary_on_a_phone(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for ip, user in (
+        ("198.51.100.231", "zed"), ("198.51.100.232", "amy"), ("198.51.100.233", "bob")
+    ):
+        _insert_event("2026-03-02T11:00:00Z", ip, "password", user, "phonesortpw")
+    start = datetime(2026, 3, 4, 12, 0, 0, tzinfo=UTC)
+    for i in range(28):
+        ts = (start + timedelta(seconds=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _insert_event(ts, "198.51.100.240", "password", f"phuser{i:02d}", f"phpw{i:02d}")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+
+            page.goto(dashboard + "/credentials?credential=phonesortpw", wait_until="load")
+            assert page.locator("#credentials-sort").is_visible()
+            assert page.locator("#credentials-dir").is_visible()
+            assert page.locator("#credentials-per-page").is_visible()
+            page.select_option("#credentials-sort", "username")
+            page.select_option("#credentials-dir", "desc")
+            page.select_option("#credentials-per-page", "50")
+            page.click("#credentials button[type=submit]")
+            page.wait_for_url(re.compile(r"per_page=50"))
+            assert "sort=username" in page.url and "dir=desc" in page.url
+            users = [row[3] for row in _credential_rows(page)]
+            assert users == ["zed", "bob", "amy"]
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+
+            page.goto(dashboard + "/activity?ip=198.51.100.240", wait_until="load")
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            pager = page.locator("#activity-pager")
+            assert pager.is_visible() and "Page 1 of 2" in pager.inner_text()
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 25
+            pager.locator('a:has-text("Older")').click()
+            page.wait_for_url(re.compile(r"page=2&cursor="))
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 3
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            pager.locator('a:has-text("Newer")').click()
+            page.wait_for_url(re.compile(r"page=1&cursor=.*back=1"))
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 25
+
+            page.goto(dashboard + "/credentials?ip=198.51.100.240", wait_until="load")
+            pager = page.locator("#credentials .pager")
+            assert pager.is_visible() and "Page 1 of 2" in pager.inner_text()
+            pager.locator('a:has-text("Older")').click()
+            page.wait_for_url(re.compile(r"page=2&cursor="))
+            assert len(_credential_rows(page)) == 3
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            pager.locator('a:has-text("Newer")').click()
+            page.wait_for_url(re.compile(r"page=1&cursor=.*back=1"))
+            assert len(_credential_rows(page)) == 25
             assert errors == []
         finally:
             context.close()
