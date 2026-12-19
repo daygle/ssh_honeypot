@@ -57,12 +57,50 @@ def test_allowlist_excludes_feed_and_can_be_managed(admin_client):
     feed = admin_client.get("/feed").text
     assert "8.8.8.8" not in feed.split('id="feed-list"', 1)[1].split("</ul>", 1)[0]
     assert "8.8.8.0/24" in feed
+    stats = admin_client.get("/api/stats").json()
+    assert [row["ip"] for row in stats["feed_ips"]] == ["1.1.1.1"]
+    assert "8.8.8.8" in [row["ip"] for row in stats["ips"]]
 
     bad = admin_client.post("/api/allowlist", json={"value": "not-an-ip"}, headers=_basic())
     assert bad.status_code == 400
     removed = admin_client.delete("/api/allowlist/8.8.8.0%2F24", headers=_basic())
     assert removed.status_code == 200 and removed.json()["removed"] is True
     assert "8.8.8.8" in admin_client.get("/ssh-blocklist.txt").text
+
+
+def test_blocklist_limit_ignores_allowlisted_cidr_sources(admin_client):
+    for _ in range(2):
+        db.record_event("connect", "8.8.8.8")
+    db.record_event("connect", "1.1.1.1")
+    db.add_allowlist_entry("8.8.8.0/24")
+    rows = db.blocklist_rows(min_events=1, limit=1)
+    assert [row["ip"] for row in rows] == ["1.1.1.1"]
+
+
+def test_honeypot_banner_whitespace_is_stable(admin_client, monkeypatch):
+    monkeypatch.setattr(config, "HONEYPOT_ENABLED", False)
+    saved = db.set_honeypot_settings(
+        port=2222,
+        banner="OpenSSH  9.9p1\tUbuntu",
+        min_events=5,
+        window_hours=24,
+        max_ips=100,
+    )
+    assert saved["banner"] == "OpenSSH 9.9p1 Ubuntu"
+    assert db.honeypot_settings()["banner"] == "OpenSSH 9.9p1 Ubuntu"
+    body = {
+        "port": 2222,
+        "banner": saved["banner"],
+        "min_events": 5,
+        "window_hours": 24,
+        "max_ips": 100,
+    }
+    first = admin_client.put("/api/honeypot-settings", json=body, headers=_basic())
+    assert first.status_code == 200
+    assert first.json()["banner"] == "OpenSSH 9.9p1 Ubuntu"
+    second = admin_client.put("/api/honeypot-settings", json=body, headers=_basic())
+    assert second.status_code == 200
+    assert second.json()["banner"] == "OpenSSH 9.9p1 Ubuntu"
 
 
 def test_bulk_delete_bulk_block_and_subnet_block(admin_client):

@@ -2106,7 +2106,7 @@
       renderTop(s.top_ips);
       renderHourly(s.hourly);
       currentRecent = s.recent;
-      currentFeed = s.ips;
+      currentFeed = s.feed_ips ?? s.ips;
       renderRecent(currentRecent);
       updateBulkBar();
       renderActivityPager(s.events_total ?? 0);

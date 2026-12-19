@@ -1338,6 +1338,7 @@ def blocklist_rows(
         else "1970-01-01T00:00:00Z"
     )
     conn = _connect()
+    allow = _allowlist_networks()
     rows = conn.execute(
         """
         SELECT ip,
@@ -1351,11 +1352,19 @@ def blocklist_rows(
         GROUP BY ip
         HAVING COUNT(*) >= ?
         ORDER BY events DESC, last_seen DESC
-        LIMIT ?
         """,
-        (cutoff, max(1, min_events), max(1, limit)),
+        (cutoff, max(1, min_events)),
     )
-    merged = {row["ip"]: dict(row) for row in rows}
+    # Filter allowlisted CIDR ranges before the automatic-entry cap so trusted
+    # scanners cannot use up the limit and hide real offenders.
+    merged: dict[str, dict[str, Any]] = {}
+    auto_limit = max(1, limit)
+    for row in rows:
+        if _covered_by_allowlist(row["ip"], allow):
+            continue
+        merged[row["ip"]] = dict(row)
+        if len(merged) >= auto_limit:
+            break
     manual_stats = {
         row["ip"]: dict(row)
         for row in conn.execute(
@@ -1392,7 +1401,6 @@ def blocklist_rows(
             "manual": True,
             "subnet": True,
         }
-    allow = _allowlist_networks()
     merged = {
         ip: row for ip, row in merged.items() if not _covered_by_allowlist(ip, allow)
     }
@@ -1999,14 +2007,19 @@ def _clamped_int_setting(key: str, default: int, low: int, high: int) -> int:
     return min(high, max(low, value))
 
 
+def _clean_banner(value: str) -> str:
+    """Collapse banner whitespace without changing the text on every read."""
+    return " ".join(str(value or "").split())[:MAX_FIELD_LEN]
+
+
 def honeypot_settings() -> dict[str, Any]:
     """Effective honeypot and blocklist rules, saved settings override env."""
-    banner = _app_setting("honeypot_banner") or config.HONEYPOT_BANNER
+    banner = _clean_banner(_app_setting("honeypot_banner") or config.HONEYPOT_BANNER)
     return {
         # Port 0 is allowed for an OS-assigned test listener; the settings API
         # still rejects 0 when saving a port.
         "port": _clamped_int_setting("honeypot_port", config.HONEYPOT_PORT, 0, 65535),
-        "banner": "; ".join(banner.split())[:MAX_FIELD_LEN],
+        "banner": banner,
         "min_events": _clamped_int_setting(
             "blocklist_min_events", config.BLOCKLIST_MIN_EVENTS, 1, 100_000
         ),
@@ -2028,7 +2041,7 @@ def set_honeypot_settings(
     max_ips: int,
 ) -> dict[str, Any]:
     """Persist honeypot and blocklist rules; returns the clamped values."""
-    clean_banner = "; ".join(str(banner).split())[:MAX_FIELD_LEN]
+    clean_banner = _clean_banner(banner)
     values = {
         "honeypot_port": str(min(65535, max(1, int(port)))),
         "honeypot_banner": clean_banner or config.HONEYPOT_BANNER,

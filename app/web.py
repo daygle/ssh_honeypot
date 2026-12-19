@@ -1119,6 +1119,11 @@ def _filter_links(
     return prev_url, next_url, export_url
 
 
+def _feed_ips(stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Source-IP feed rows with allowlisted addresses removed."""
+    return [row for row in stats["ips"] if not db.is_allowlisted(row["ip"])]
+
+
 def dashboard_page(request: Request, page: str, ip_address: str | None = None) -> Any:
     """Render one of the dashboard's dedicated pages behind the same guards."""
     if setup_required():
@@ -1390,11 +1395,7 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
     if page == "feed":
         allowlist_entries = db.allowlist_entries()
         subnet_block_list = db.subnet_blocks()
-    feed_ips = (
-        [row for row in stats["ips"] if not db.is_allowlisted(row["ip"])]
-        if page == "feed"
-        else stats["ips"]
-    )
+    feed_ips = _feed_ips(stats) if page == "feed" else stats["ips"]
     html = templates.get_template("dashboard.html").render(
         page=page,
         stats=stats,
@@ -1534,7 +1535,9 @@ def api_stats(request: Request) -> Any:
         return setup_response()
     if dashboard_requires_auth(request):
         return api_auth_error()
-    return db.get_summary()
+    stats = db.get_summary()
+    stats["feed_ips"] = _feed_ips(stats)
+    return stats
 
 
 @app.get("/api/ips")
