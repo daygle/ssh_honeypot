@@ -34,6 +34,9 @@ intentional:
   credentials are rejected and only recorded as evidence.
 - A fresh install requires first-run admin setup, after which the dashboard and
   data exports are protected by a sign-in page and a server-side session cookie.
+  The only exception is `/ssh-blocklist.txt`, a public plain-text list of
+  blocking candidates that needs no sign-in; restrict it at the reverse proxy if
+  you do not want it public.
   Databases from before that feature with no admin credentials remain
   unauthenticated (they contain honeypot telemetry only) until an account is
   created through their one-time setup link. If you expose the dashboard
@@ -77,7 +80,7 @@ intentional:
   redirects. It is issued whenever the install has no dashboard account,
   including databases upgraded from before the setup feature.
 - `maintenance.py blocklist` (the firewall path, driven by
-  `deploy/blocklist-sync.sh`) and the authenticated `/ssh-blocklist.txt` view
+  `deploy/blocklist-sync.sh`) and the public `/ssh-blocklist.txt` feed
   parse addresses with Python's `ipaddress` and emit only globally routable IPv4, so
   attacker-influenced rows can neither inject firewall syntax nor cause private
   or loopback ranges to be blocked. The optional host-side sync script runs as

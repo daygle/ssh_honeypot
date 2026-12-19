@@ -343,6 +343,59 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
                 browser.close()
 
 
+def test_password_min_length_saved_from_drawer_survives_a_reload(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    original: str | None = None
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            _open_settings(page)
+            length_input = page.locator("#password-min-length-input")
+            status = page.locator("#password-min-length-status")
+            length_input.wait_for()
+            original = length_input.input_value()
+            new_length = "10" if original == "8" else "8"
+
+            length_input.fill(new_length)
+            page.click("#password-min-length-save")
+            page.wait_for_selector("#password-min-length-status.ok")
+            assert f"at least {new_length} characters" in status.inner_text()
+            # The change-password fields pick up the new limit without a reload.
+            assert page.locator("#password-new").get_attribute("minlength") == new_length
+            assert page.locator("#password-confirm").get_attribute("minlength") == new_length
+
+            page.reload(wait_until="load")
+            _open_settings(page)
+            length_input.wait_for()
+            # Rendered by the server from app_settings, so it proves the save persisted.
+            assert length_input.input_value() == new_length
+            assert page.locator("#password-new").get_attribute("minlength") == new_length
+        finally:
+            # The smoke server is shared by every test in this module, so put the
+            # setting back even when an assertion failed part way through.
+            try:
+                if original is not None and not page.is_closed():
+                    _open_settings(page)
+                    length_input = page.locator("#password-min-length-input")
+                    length_input.wait_for()
+                    length_input.fill(original)
+                    page.click("#password-min-length-save")
+                    page.wait_for_selector(
+                        f"#password-min-length-status:has-text('at least {original} characters')"
+                    )
+                    assert length_input.input_value() == original
+                    page.reload(wait_until="load")
+                    _open_settings(page)
+                    assert page.locator("#password-min-length-input").input_value() == original
+            finally:
+                context.close()
+                browser.close()
+
+
 def test_retention_switches_off_and_controls_return_enabled(dashboard):
     from playwright.sync_api import sync_playwright
 

@@ -716,7 +716,7 @@ def setup_page(request: Request) -> Any:
         return setup_link_page()
     return HTMLResponse(
         templates.get_template("setup.html").render(
-            error=None, setup_key=db.setup_token() or ""
+            error=None, setup_key=db.setup_token() or "", password_min_length=db.password_min_length()
         ),
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
     )
@@ -746,15 +746,17 @@ async def setup_admin(request: Request) -> Any:
     error = None
     if not username or len(username) > 64 or ":" in username or any(ord(char) < 32 for char in username):
         error = "Choose a username between 1 and 64 characters."
-    elif len(password) < 12:
-        error = "Choose a password with at least 12 characters."
+    elif len(password) < db.password_min_length():
+        error = f"Choose a password with at least {db.password_min_length()} characters."
     elif len(password) > 1024:
         error = "Password must be 1024 characters or fewer."
     elif password != confirmation:
         error = "The password confirmation does not match."
     if error:
         return HTMLResponse(
-            templates.get_template("setup.html").render(error=error, setup_key=submitted_token),
+            templates.get_template("setup.html").render(
+                error=error, setup_key=submitted_token, password_min_length=db.password_min_length()
+            ),
             status_code=400,
             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
         )
@@ -926,6 +928,7 @@ def dashboard(request: Request) -> Any:
         server=_server_summary(),
         recent_actions=db.recent_admin_actions(5) if admin else [],
         password_changeable=db.admin_credentials() is not None,
+        password_min_length=db.password_min_length(),
     )
     return HTMLResponse(html, headers={"Content-Security-Policy": CSP_TEMPLATE.format(nonce=nonce)})
 
@@ -961,20 +964,19 @@ def blocklist(
 ) -> Any:
     """Raw address list, or a threshold-filtered one, for the dashboard.
 
-    This route is behind the dashboard sign-in like every other data route, so
-    it is a view rather than a firewall feed: the host firewall consumes
+    This route is public and needs no sign-in, so a firewall or script can
+    fetch the list directly. The host firewall can also consume
     ``python -m app.maintenance blocklist`` (see ``deploy/blocklist-sync.sh``).
-    The default (no ``min_events``) returns every address ever seen; ``min_events``
-    (and optionally ``window_hours``) narrows it to repeated sources, with
-    non-routable addresses removed by the same validation the CLI uses.
+    The default (no ``min_events``) returns every address ever seen, most recent
+    first; ``min_events`` (and optionally ``window_hours``) narrows it to
+    repeated sources. Both forms keep only globally routable IPv4 addresses,
+    using the same validation as the CLI, so private and loopback ranges are
+    never emitted for a firewall to block.
     """
-    if setup_required():
-        return setup_response()
-    if page_requires_auth(request):
-        return login_redirect(request)
     if min_events <= 0:
-        return PlainTextResponse(db.blocklist_text())
-    rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
+        rows = [{"ip": line} for line in db.blocklist_text().splitlines() if line]
+    else:
+        rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
     return PlainTextResponse(blocklist_feed.render_plain(blocklist_feed.select(rows)))
 
 
@@ -1095,6 +1097,40 @@ async def admin_update_retention(request: Request) -> Any:
     }
 
 
+@app.put("/api/admin/password-min-length")
+async def admin_update_password_min_length(request: Request) -> Any:
+    """Admin-only update of the admin password minimum length, saved in app_settings.
+
+    Body (JSON): {"password_min_length": <int 8-128>}
+    """
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        return json_error(415, "content-type must be application/json")
+    body = await request.body()
+    if len(body) > 4096:
+        return json_error(413, "request body is too large")
+    try:
+        data = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError:
+        return json_error(400, "invalid json")
+    raw = data.get("password_min_length") if isinstance(data, dict) else None
+    if raw is None:
+        return json_error(400, "password_min_length is required")
+    if isinstance(raw, bool):
+        return json_error(400, "password_min_length must be an integer")
+    try:
+        length = int(raw)
+    except (TypeError, ValueError):
+        return json_error(400, "password_min_length must be an integer")
+    if length < db.PASSWORD_MIN_LENGTH_FLOOR or length > db.PASSWORD_MIN_LENGTH_CEILING:
+        return json_error(400, "password_min_length must be between 8 and 128")
+    saved = db.set_password_min_length(length)
+    db.record_admin_action(_actor(request), "password_policy_changed", f"min_length={saved}")
+    return {"password_min_length": saved}
+
+
 @app.post("/api/admin/password")
 async def admin_change_password(request: Request) -> Any:
     """Change the stored admin password after re-checking the current one.
@@ -1124,8 +1160,9 @@ async def admin_change_password(request: Request) -> Any:
         return json_error(400, "current_password and new_password are required")
     if not _verify_admin_credentials(store["username"], current):
         return json_error(403, "current password is not correct")
-    if len(new_password) < 12:
-        return json_error(400, "new_password must be at least 12 characters")
+    min_length = db.password_min_length()
+    if len(new_password) < min_length:
+        return json_error(400, f"new_password must be at least {min_length} characters")
     if len(new_password) > 1024:
         return json_error(400, "new_password must be 1024 characters or fewer")
 

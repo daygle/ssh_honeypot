@@ -64,12 +64,16 @@ def test_api_ips(client):
 
 def test_blocklist_txt(client):
     _seed()
+    db.record_event("connect", "8.8.8.8", 1234)
+    # Private and loopback clients are recorded but never offered as firewall feed entries.
+    db.record_event("connect", "192.168.1.50", 1235)
+    db.record_event("connect", "127.0.0.1", 1236)
 
     res = client.get("/ssh-blocklist.txt")
 
     assert res.status_code == 200
     assert res.headers["content-type"].startswith("text/plain")
-    assert set(res.text.splitlines()) == {"203.0.113.9", "198.51.100.7"}
+    assert res.text.splitlines() == ["8.8.8.8"]
 
     # The endpoint was renamed; the old path must be gone.
     assert client.get("/blocklist.txt").status_code == 404

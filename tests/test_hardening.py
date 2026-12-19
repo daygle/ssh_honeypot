@@ -338,12 +338,13 @@ def test_stale_cached_basic_credentials_cannot_lock_the_sign_in_form(client, mon
     try:
         stale = _basic("admin", "password-from-before-the-upgrade")
         for _ in range(4):
-            # Signed out, so: redirect to the form, never a 429 JSON body.
+            # Signed out, so protected routes redirect to the form, never a 429 JSON body.
             assert client.get("/", headers=stale, follow_redirects=False).status_code == 303
             assert (
-                client.get("/ssh-blocklist.txt", headers=stale, follow_redirects=False).status_code
+                client.get("/export.csv", headers=stale, follow_redirects=False).status_code
                 == 303
             )
+
 
         page = client.get("/login", headers=stale)
         assert page.status_code == 200
@@ -360,6 +361,22 @@ def test_stale_cached_basic_credentials_cannot_lock_the_sign_in_form(client, mon
     finally:
         web._AUTH_FAILURES.clear()
         web._AUTH_CACHE.clear()
+
+
+def test_blocklist_is_public_without_a_session(client, monkeypatch):
+    """The blocklist is a public feed: no cookie, Basic auth or sign-in needed."""
+    monkeypatch.setattr(config, "WEB_ADMIN_USER", "admin")
+    monkeypatch.setattr(config, "WEB_ADMIN_PASS", "secret")
+    db.record_event("connect", "8.8.8.8")
+
+    res = client.get("/ssh-blocklist.txt", follow_redirects=False)
+
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/plain")
+    assert res.text.splitlines() == ["8.8.8.8"]
+    # The rest of the dashboard data still requires sign-in.
+    assert client.get("/", follow_redirects=False).status_code == 303
+    assert client.get("/export.csv", follow_redirects=False).status_code == 303
 
 
 def _request(peer: str, forwarded: str | None = None) -> Request:
