@@ -744,6 +744,123 @@ class TestRetentionPreview:
             assert res.json()["detail"] == "days must be between 0 and 9999"
 
 
+class TestPasswordMinLengthSetting:
+    def test_defaults_to_config_and_stored_value_clamps(self):
+        assert db.password_min_length() == config.PASSWORD_MIN_LENGTH
+        assert db.set_password_min_length(4) == db.PASSWORD_MIN_LENGTH_FLOOR
+        assert db.password_min_length() == db.PASSWORD_MIN_LENGTH_FLOOR
+        assert db.set_password_min_length(500) == db.PASSWORD_MIN_LENGTH_CEILING
+        assert db.password_min_length() == db.PASSWORD_MIN_LENGTH_CEILING
+        # A corrupt stored value falls back to the configured default.
+        with db._connect() as conn:
+            conn.execute(
+                "UPDATE app_settings SET value = 'not-a-number' WHERE key = 'password_min_length'"
+            )
+        assert db.password_min_length() == config.PASSWORD_MIN_LENGTH
+
+    def test_rejects_unauth_and_invalid_payloads(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+
+        assert c.put("/api/admin/password-min-length", json={"password_min_length": 8}).status_code == 401
+        wrong_type = c.put(
+            "/api/admin/password-min-length",
+            headers={**auth, "content-type": "text/plain"},
+            content=b"{}",
+        )
+        assert wrong_type.status_code == 415
+        for payload in (
+            {"password_min_length": 7},
+            {"password_min_length": 129},
+            {"password_min_length": "x"},
+            {"password_min_length": True},
+            {},
+        ):
+            res = c.put("/api/admin/password-min-length", headers=auth, json=payload)
+            assert res.status_code == 400
+            assert not db._connect().execute(
+                "SELECT 1 FROM app_settings WHERE key = 'password_min_length'"
+            ).fetchone()
+
+        with TestClient(app) as anon:
+            config.WEB_ADMIN_USER, config.WEB_ADMIN_PASS = "", ""
+            try:
+                assert anon.put("/api/admin/password-min-length", json={"password_min_length": 8}).status_code == 404
+            finally:
+                config.WEB_ADMIN_USER, config.WEB_ADMIN_PASS = user, pass_
+
+    def test_persists_value_and_audits_it(self, admin_client):
+        c, user, pass_ = admin_client
+        auth = _basic_auth(user, pass_)
+        res = c.put("/api/admin/password-min-length", headers=auth, json={"password_min_length": 8})
+        assert res.status_code == 200
+        assert res.json() == {"password_min_length": 8}
+        assert db.password_min_length() == 8
+        assert db.recent_admin_actions(1)[0]["action"] == "password_policy_changed"
+        assert db.recent_admin_actions(1)[0]["detail"] == "min_length=8"
+
+        html = c.get("/", headers=auth).text
+        assert 'id="password-min-length-input"' in html
+        assert 'value="8"' in html
+
+    def test_saved_length_governs_password_change(self, stored_admin_client):
+        c = stored_admin_client
+        saved = c.put("/api/admin/password-min-length", json={"password_min_length": 8})
+        assert saved.status_code == 200
+        assert db.password_min_length() == 8
+        html = c.get("/").text
+        assert 'minlength="8"' in html
+
+        too_short = c.post(
+            "/api/admin/password",
+            json={"current_password": "stored-password-123", "new_password": "1234567"},
+        )
+        assert too_short.status_code == 400
+        assert "at least 8" in too_short.json()["detail"]
+
+        accepted = c.post(
+            "/api/admin/password",
+            json={"current_password": "stored-password-123", "new_password": "12345678"},
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["changed"] is True
+
+    def test_saved_length_governs_first_run_setup(self, fresh_setup):
+        config.WEB_ADMIN_USER, config.WEB_ADMIN_PASS = "", ""
+        db.set_password_min_length(20)
+        with TestClient(app) as c:
+            page = c.get("/setup?key=test-setup-key")
+            assert page.status_code == 200
+            assert 'minlength="20"' in page.text
+            assert "at least 20 characters" in page.text
+
+            rejected = c.post(
+                "/setup",
+                data={
+                    "username": "owner",
+                    "password": "twelve-chars",
+                    "password_confirm": "twelve-chars",
+                    "setup_key": "test-setup-key",
+                },
+            )
+            assert rejected.status_code == 400
+            assert "at least 20 characters" in rejected.text
+            assert db.admin_setup_required()
+
+            created = c.post(
+                "/setup",
+                data={
+                    "username": "owner",
+                    "password": "twenty-char-password",
+                    "password_confirm": "twenty-char-password",
+                    "setup_key": "test-setup-key",
+                },
+                follow_redirects=False,
+            )
+            assert created.status_code == 303
+            assert not db.admin_setup_required()
+
+
 class TestPasswordChange:
     def test_wrong_current_password_is_rejected(self, stored_admin_client):
         c = stored_admin_client

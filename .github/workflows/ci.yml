@@ -98,8 +98,8 @@ jobs:
 
           # A fresh install redirects / to /setup until the one-time admin setup is
           # completed, so read the setup token from the database and finish setup so
-          # the dashboard and blocklist are reachable and assertable. The password
-          # meets the dashboard's minimum length (12).
+          # the dashboard is reachable and assertable. The blocklist is public and
+          # needs no sign-in. The password meets the dashboard's minimum length (12).
           SETUP_KEY=$(docker exec smoke python -c 'import sqlite3; row=sqlite3.connect("/data/honeypot.db").execute("SELECT value FROM app_settings WHERE key=?", ("setup_token",)).fetchone(); print((row or (None,))[0] or "", end="")')
           curl --fail --silent --request POST \
             --header "Content-Type: application/x-www-form-urlencoded" \
@@ -108,7 +108,8 @@ jobs:
 
           # After setup the dashboard requires sign-in; curl uses HTTP Basic auth.
           curl --fail --silent --user admin:adminadminadmin1 http://127.0.0.1:8080/ | grep --quiet "Daygle SSH Honeypot"
-          curl --fail --silent --user admin:adminadminadmin1 http://127.0.0.1:8080/ssh-blocklist.txt > /dev/null
+          # The blocklist feed is public: no credentials are sent here.
+          curl --fail --silent http://127.0.0.1:8080/ssh-blocklist.txt > /dev/null
 
       - name: Container Logs
         if: always()
