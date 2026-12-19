@@ -211,7 +211,7 @@ def test_top_nav_moves_between_section_pages(dashboard):
                 ("/activity", "Recent Activity"),
                 ("/feed", "SSH Blocklist Feed"),
                 ("/settings", "Settings"),
-                ("/", "Overview"),
+                ("/", "Top Offenders"),
             ):
                 link = page.locator(f'.topnav a[href="{href}"]')
                 assert link.is_visible()
