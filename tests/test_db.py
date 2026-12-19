@@ -177,6 +177,50 @@ def test_query_events_sorts_by_ip_and_username_with_cursors():
     assert [row["username"] for row in second] == ["zed"]
 
 
+def test_query_events_page_reports_more_from_rows_beyond_cursor():
+    ids = [
+        db.record_event("password", f"10.0.0.{i}", username=f"user{i}", detail=f"pw{i}")
+        for i in range(5)
+    ]
+
+    first, total, has_more = db.query_events_page(limit=2)
+    assert [row["id"] for row in first] == [ids[4], ids[3]]
+    assert total == 5 and has_more is True
+
+    cursor = db.decode_event_cursor(
+        db.encode_event_cursor("time", "desc", first[-1]), "time", "desc"
+    )
+    second, _, has_more = db.query_events_page(limit=2, cursor=cursor)
+    assert [row["id"] for row in second] == [ids[2], ids[1]]
+    assert has_more is True
+
+    last_cursor = db.decode_event_cursor(
+        db.encode_event_cursor("time", "desc", second[-1]), "time", "desc"
+    )
+    last, _, has_more = db.query_events_page(limit=2, cursor=last_cursor)
+    assert [row["id"] for row in last] == [ids[0]]
+    assert has_more is False
+
+
+def test_event_cursor_accepts_long_unicode_username():
+    long_name = "\U0001f600" * db.MAX_FIELD_LEN
+    db.record_event("password", "10.0.0.1", username="aaa", detail="a")
+    db.record_event("password", "10.0.0.2", username=long_name, detail="b")
+
+    first, _, has_more = db.query_events_page(sort="username", direction="desc", limit=1)
+    assert first[0]["username"] == long_name and has_more is True
+    token = db.encode_event_cursor("username", "desc", first[-1])
+    assert len(token) > 2048  # the old bound rejected this valid cursor
+    decoded = db.decode_event_cursor(token, "username", "desc")
+    assert decoded == {"key": long_name, "id": first[-1]["id"]}
+
+    second, _, has_more = db.query_events_page(
+        sort="username", direction="desc", limit=1, cursor=decoded
+    )
+    assert second[0]["username"] == "aaa"
+    assert has_more is False
+
+
 def test_keyset_paging_indexes_exist_and_serve_ip_order():
     db.init_db()
     conn = db._connect()

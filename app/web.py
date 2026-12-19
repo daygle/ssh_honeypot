@@ -1057,12 +1057,13 @@ def _filter_links(
     *,
     credentials_only: bool,
     page: int,
-    pages: int,
     sort: str,
     direction: str,
     per_page: int,
     prev_cursor: str | None,
     next_cursor: str | None,
+    has_prev: bool,
+    has_next: bool,
 ) -> tuple[str | None, str | None, str]:
     """Build the previous/next page links and the filtered CSV export URL."""
     params = _paging_params(values, sort=sort, direction=direction, per_page=per_page)
@@ -1084,11 +1085,11 @@ def _filter_links(
     export_url = "/export.csv" + ("?" + urlencode(export_params) if export_params else "")
     prev_url = None
     next_url = None
-    if page > 1 and prev_cursor:
+    if has_prev and prev_cursor:
         prev_url = path + "?" + urlencode(
             {**params, "page": page - 1, "cursor": prev_cursor, "back": "1"}
         )
-    if page < pages and next_cursor:
+    if has_next and next_cursor:
         next_url = path + "?" + urlencode({**params, "page": page + 1, "cursor": next_cursor})
     return prev_url, next_url, export_url
 
@@ -1170,20 +1171,31 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         backward = bool(request.query_params.get("back")) and cursor_id is not None
         if cursor_id is None:
             current = 1
-        rows, _ = db.get_ip_events(
+        rows, _, has_more = db.get_ip_events_page(
             ip_address,
             limit=EVENTS_PER_PAGE,
             cursor_id=cursor_id,
             backward=backward,
         )
+        if not rows and cursor_id is not None:
+            # A stale cursor (for example, after rows were deleted) falls back
+            # to the first page instead of a dead end with no pager links.
+            cursor_id = None
+            backward = False
+            current = 1
+            rows, _, has_more = db.get_ip_events_page(ip_address, limit=EVENTS_PER_PAGE)
+        if backward:
+            has_prev = has_more
+            has_next = bool(rows) and cursor_id is not None
+        else:
+            has_prev = bool(rows) and cursor_id is not None
+            has_next = has_more
         ip_path = quote(ip_address, safe="")
         prev_cursor = (
-            db.encode_id_cursor(rows[0]["id"]) if rows and current > 1 else None
+            db.encode_id_cursor(rows[0]["id"]) if rows and has_prev else None
         )
         next_cursor = (
-            db.encode_id_cursor(rows[-1]["id"])
-            if rows and len(rows) == EVENTS_PER_PAGE and current < pages
-            else None
+            db.encode_id_cursor(rows[-1]["id"]) if rows and has_next else None
         )
         manually_blocked = db.is_manual_block(ip_address)
         can_block = address.version == 4 and address.is_global
@@ -1230,7 +1242,7 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         backward = bool(request.query_params.get("back")) and decoded is not None
         if decoded is None:
             current = 1
-        rows, _ = db.query_events(
+        rows, _, has_more = db.query_events_page(
             filters,
             limit=per_page,
             credentials_only=credentials_only,
@@ -1239,14 +1251,33 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             cursor=decoded,
             backward=backward,
         )
+        if not rows and decoded is not None:
+            # A stale cursor falls back to the first page instead of showing
+            # an empty page with no Previous link.
+            decoded = None
+            backward = False
+            current = 1
+            rows, _, has_more = db.query_events_page(
+                filters,
+                limit=per_page,
+                credentials_only=credentials_only,
+                sort=sort,
+                direction=direction,
+            )
+        if backward:
+            has_prev = has_more
+            has_next = bool(rows) and decoded is not None
+        else:
+            has_prev = bool(rows) and decoded is not None
+            has_next = has_more
         next_cursor = (
             db.encode_event_cursor(sort, direction, rows[-1])
-            if rows and len(rows) == per_page and current < pages
+            if rows and has_next
             else None
         )
         prev_cursor = (
             db.encode_event_cursor(sort, direction, rows[0])
-            if rows and current > 1
+            if rows and has_prev
             else None
         )
         prev_url, next_url, export_url = _filter_links(
@@ -1254,12 +1285,13 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             values,
             credentials_only=credentials_only,
             page=current,
-            pages=pages,
             sort=sort,
             direction=direction,
             per_page=per_page,
             prev_cursor=prev_cursor,
             next_cursor=next_cursor,
+            has_prev=has_prev,
+            has_next=has_next,
         )
         base_params = _paging_params(
             values, sort=sort, direction=direction, per_page=per_page

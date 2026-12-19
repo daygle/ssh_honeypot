@@ -298,6 +298,44 @@ def test_page_size_choices_and_sort_persist_across_pages(client):
     assert "10.0.1.29" in _recent_body(client.get(prev_url).text)
 
 
+def test_next_link_uses_rows_beyond_cursor_when_new_events_arrive(client):
+    for i in range(50):
+        db.record_event("password", f"10.0.2.{i}", username=f"u{i:02d}", detail=f"pw{i}")
+
+    activity_next = _link_with(client.get("/activity").text, "page=2")
+    cred_next = _link_with(client.get("/credentials").text, "page=2")
+    # One new event raises the total page count while both saved links stay
+    # pointed at the same row boundary.
+    db.record_event("password", "10.0.2.99", username="new", detail="newpw")
+
+    for next_url in (activity_next, cred_next):
+        second = client.get(next_url).text
+        assert "Page 2 of 3" in second
+        assert "page=3" not in second
+        prev_url = _link_with(second, "page=1")
+        assert "back=1" in prev_url
+        first = client.get(prev_url).text
+        assert "Page 1 of 3" in first
+        assert "page=2" in first
+
+
+def test_ip_timeline_next_link_uses_rows_beyond_cursor(client):
+    for i in range(50):
+        db.record_event("password", "10.0.2.200", username=f"ipu{i:02d}", detail=f"ippw{i}")
+
+    first = client.get("/ip/10.0.2.200").text
+    assert "Page 1 of 2" in first
+    next_url = _link_with(first, "page=2")
+    db.record_event("password", "10.0.2.200", username="ipnew", detail="ipnewpw")
+
+    second = client.get(next_url).text
+    assert "Page 2 of 3" in second
+    assert "page=3" not in second
+    prev_url = _link_with(second, "page=1")
+    assert "back=1" in prev_url
+    assert "ipnew" not in _tbody(second, "ip-timeline-body")
+
+
 def test_credentials_page_sorts_by_username_with_page_size(client):
     for ip, user in (("10.0.0.3", "zed"), ("10.0.0.1", "amy"), ("10.0.0.2", "bob")):
         db.record_event("password", ip, username=user, detail=user)
