@@ -127,7 +127,7 @@ def _sign_in(page, base: str, errors: list[str] | None = None) -> None:
         # The clock is rendered by the page script, so a UTC stamp means the
         # script finished. A locator wait rather than a string predicate because
         # the nonce-only script-src makes Chromium reject the latter as eval.
-        page.wait_for_selector("#utc-clock:has-text('UTC')", timeout=5000)
+        page.wait_for_selector("#utc-clock:has-text('UTC')", state="attached", timeout=5000)
     except Exception as exc:
         detail = f"; JS errors: {errors}" if errors else ""
         raise AssertionError(f"settings did not initialize{detail}") from exc
