@@ -43,6 +43,20 @@ def test_blocklist_rows_respects_limit():
     assert len(db.blocklist_rows(min_events=1, limit=2)) == 2
 
 
+def test_manual_blocks_are_not_cut_off_by_automatic_limit():
+    _many("8.8.8.8", 5)
+    _many("1.1.1.1", 3)
+    assert db.add_manual_block("9.9.9.9") is True
+
+    rows = db.blocklist_rows(min_events=1, window_hours=0, limit=1)
+
+    automatic = [row["ip"] for row in rows if row["ip"] != "9.9.9.9"]
+    assert automatic == ["8.8.8.8"]
+    manual = next(row for row in rows if row["ip"] == "9.9.9.9")
+    assert manual["events"] == 0
+    assert manual["manual"] is True
+
+
 def test_select_drops_invalid_ipv6_and_reserved_addresses():
     rows = [
         {"ip": "8.8.8.8", "events": 5},

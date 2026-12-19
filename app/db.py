@@ -1023,10 +1023,12 @@ def blocklist_rows(
 ) -> list[dict[str, Any]]:
     """Per-IP evidence for firewall enforcement, most active first.
 
-    Only addresses with at least ``min_events`` events inside ``window_hours``
-    are returned; ``window_hours <= 0`` considers all recorded history. The
-    caller is responsible for validating the addresses before using them in
-    firewall rules - see ``app/blocklist.py``.
+    Only automatic offenders with at least ``min_events`` events inside
+    ``window_hours`` are returned, and ``limit`` caps only those automatic
+    entries; ``window_hours <= 0`` considers all recorded history. Manual
+    blocks are always returned, independent of ``min_events`` and ``limit``.
+    The caller is responsible for validating the addresses before using them
+    in firewall rules - see ``app/blocklist.py``.
     """
     cutoff = (
         _fmt(datetime.now(UTC) - timedelta(hours=window_hours))
@@ -1041,7 +1043,7 @@ def blocklist_rows(
                SUM(event IN ('password', 'pubkey')) AS auth_attempts,
                MAX(ts) AS last_seen
         FROM events
-        WHERE ts >= ?
+        WHERE ts >= ? AND ip NOT IN (SELECT ip FROM manual_blocks)
         GROUP BY ip
         HAVING COUNT(*) >= ?
         ORDER BY events DESC, last_seen DESC
@@ -1050,23 +1052,39 @@ def blocklist_rows(
         (cutoff, max(1, min_events), max(1, limit)),
     )
     merged = {row["ip"]: dict(row) for row in rows}
+    manual_stats = {
+        row["ip"]: dict(row)
+        for row in conn.execute(
+            """
+            SELECT ip,
+                   COUNT(*) AS events,
+                   SUM(event IN ('password', 'pubkey')) AS auth_attempts,
+                   MAX(ts) AS last_seen
+            FROM events
+            WHERE ts >= ? AND ip IN (SELECT ip FROM manual_blocks)
+            GROUP BY ip
+            """,
+            (cutoff,),
+        )
+    }
     for manual in conn.execute("SELECT ip, created_at FROM manual_blocks"):
-        merged.setdefault(
-            manual["ip"],
-            {
+        stats = manual_stats.get(manual["ip"])
+        if stats is None:
+            merged[manual["ip"]] = {
                 "ip": manual["ip"],
                 "events": 0,
                 "auth_attempts": 0,
                 "last_seen": manual["created_at"],
                 "manual": True,
-            },
-        )
+            }
+        else:
+            merged[manual["ip"]] = stats
     ordered = sorted(
         merged.values(),
         key=lambda row: (row["events"], row["last_seen"] or ""),
         reverse=True,
     )
-    return ordered[: max(1, limit)]
+    return ordered
 
 
 def _like_pattern(value: str) -> str:
