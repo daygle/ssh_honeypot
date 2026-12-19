@@ -23,7 +23,7 @@ def _seed():
 def test_dashboard_renders_ip_list(client):
     _seed()
 
-    res = client.get("/")
+    res = client.get("/activity")
 
     assert res.status_code == 200
     html = res.text
@@ -35,10 +35,48 @@ def test_dashboard_renders_ip_list(client):
 
 
 def test_dashboard_shows_empty_state(client):
-    res = client.get("/")
+    res = client.get("/activity")
 
     assert res.status_code == 200
     assert "No attempts recorded yet" in res.text
+
+
+def test_each_section_has_its_own_page(client):
+    _seed()
+
+    root = client.get("/")
+    assert root.status_code == 200
+    for href in ('href="/"', 'href="/activity"', 'href="/feed"', 'href="/settings"'):
+        assert href in root.text
+    assert 'aria-current="page">Overview' in root.text
+    assert "Top Offenders" in root.text
+    assert 'id="recent-body"' not in root.text
+    assert 'id="feed-list"' not in root.text
+    assert 'id="settings-panel"' not in root.text
+
+    activity = client.get("/activity")
+    assert activity.status_code == 200
+    assert 'aria-current="page">Activity' in activity.text
+    assert 'id="recent-body"' in activity.text
+    assert "203.0.113.9" in activity.text
+    assert "Top Offenders" not in activity.text
+    assert 'id="feed-list"' not in activity.text
+
+    feed = client.get("/feed")
+    assert feed.status_code == 200
+    assert 'aria-current="page">SSH Blocklist Feed' in feed.text
+    assert 'id="feed-list"' in feed.text
+    assert "203.0.113.9" in feed.text
+    assert "Top Offenders" not in feed.text
+    assert 'id="recent-body"' not in feed.text
+
+    settings = client.get("/settings")
+    assert settings.status_code == 200
+    assert 'aria-current="page">Settings' in settings.text
+    assert "timezone-select" in settings.text
+    assert 'id="settings-panel"' in settings.text
+    assert 'id="settings-open"' not in settings.text
+    assert 'id="feed-list"' not in settings.text
 
 
 def test_api_stats(client):
@@ -114,7 +152,7 @@ def test_security_headers_and_csp_nonce(client):
 def test_dashboard_escapes_attacker_strings(client):
     db.record_event("password", "203.0.113.9", username="<script>alert(1)</script>", detail="x")
 
-    res = client.get("/")
+    res = client.get("/activity")
 
     html = res.text
     # Raw markup must never appear unescaped.

@@ -304,11 +304,19 @@ class TestAdminAuthGate:
         assert c.get("/export.csv", follow_redirects=False).status_code == 303
         assert c.request("DELETE", "/api/events/all").status_code == 401
 
-        authenticated = c.get("/", headers=_basic_auth(user, password))
+        authenticated = c.get("/settings", headers=_basic_auth(user, password))
         assert authenticated.status_code == 200
         assert "timezone-select" in authenticated.text
         assert "format-select" in authenticated.text
         assert password not in authenticated.text
+
+    @pytest.mark.parametrize("path", ["/", "/activity", "/feed", "/settings"])
+    def test_section_pages_require_sign_in(self, admin_client, path):
+        c, *_ = admin_client
+        res = c.get(path, follow_redirects=False)
+        assert res.status_code == 303
+        assert res.headers["location"].startswith("/login?next=")
+        assert path.replace("/", "%2F") in res.headers["location"]
 
     def test_purge_without_auth_returns_401(self):
         with TestClient(app) as c:
@@ -799,7 +807,7 @@ class TestPasswordMinLengthSetting:
         assert db.recent_admin_actions(1)[0]["action"] == "password_policy_changed"
         assert db.recent_admin_actions(1)[0]["detail"] == "min_length=8"
 
-        html = c.get("/", headers=auth).text
+        html = c.get("/settings", headers=auth).text
         assert 'id="password-min-length-input"' in html
         assert 'value="8"' in html
 
@@ -808,7 +816,7 @@ class TestPasswordMinLengthSetting:
         saved = c.put("/api/admin/password-min-length", json={"password_min_length": 8})
         assert saved.status_code == 200
         assert db.password_min_length() == 8
-        html = c.get("/").text
+        html = c.get("/settings").text
         assert 'minlength="8"' in html
 
         too_short = c.post(
@@ -963,7 +971,7 @@ class TestAdminAuditTrail:
         c, user, pass_ = admin_client
         auth = _basic_auth(user, pass_)
         c.request("PUT", "/api/retention", headers=auth, json={"retention_days": 5})
-        html = c.get("/", headers=auth).text
+        html = c.get("/settings", headers=auth).text
         for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
             assert label in html
         assert "recent admin actions" in html.lower()
@@ -979,7 +987,7 @@ class TestDashboardAfterDeletion:
             f"/api/events/{target}",
             headers=_basic_auth(user, pass_),
         )
-        res = c.get("/", headers=_basic_auth(user, pass_))
+        res = c.get("/activity", headers=_basic_auth(user, pass_))
         assert res.status_code == 200
         html = res.text
         # The deleted event's id shouldn't appear in a data-id attribute.

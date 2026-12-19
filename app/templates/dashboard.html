@@ -91,6 +91,7 @@
   .topnav { display: flex; gap: 1.4rem; margin-left: .5rem; }
   .topnav a { color: var(--muted); text-decoration: none; font-size: .86rem; letter-spacing: .01em; }
   .topnav a:hover { color: var(--text); }
+  .topnav a[aria-current="page"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--sky); padding-bottom: .15rem; }
   .top-right { margin-left: auto; display: flex; align-items: center; gap: .6rem; }
   .clock { color: var(--dim); font-size: .82rem; }
   .pill {
@@ -114,49 +115,13 @@
     background: none; border: 0; padding: 0; cursor: pointer;
     color: var(--muted); font: inherit; font-size: .86rem; letter-spacing: .01em;
   }
-  .topnav button:hover, .topnav button[aria-expanded="true"] { color: var(--text); }
+  .topnav button:hover { color: var(--text); }
   .topnav .nav-signout { margin: 0; display: inline-flex; }
   .topnav .nav-signout button { color: var(--muted); }
   .topnav .nav-signout button:hover { color: var(--rose); }
 
-  /* ---------- settings drawer ---------- */
-  .settings-backdrop {
-    position: fixed; inset: 0;
-    background: rgba(4, 7, 12, .62);
-    backdrop-filter: blur(2px);
-    z-index: 55;
-  }
-  .settings-sheet {
-    position: fixed; top: 0; right: 0; bottom: 0;
-    width: min(26rem, 100vw);
-    display: flex; flex-direction: column;
-    background: linear-gradient(165deg, #122035, var(--panel));
-    border-left: 1px solid var(--line);
-    box-shadow: -20px 0 60px rgba(0, 0, 0, .5);
-    z-index: 60;
-    animation: sheet-in .18s ease-out;
-  }
-  .settings-sheet[hidden], .settings-backdrop[hidden] { display: none; }
-  @keyframes sheet-in {
-    from { opacity: .4; transform: translateX(1.5rem); }
-    to { opacity: 1; transform: none; }
-  }
-  @media (prefers-reduced-motion: reduce) { .settings-sheet { animation: none; } }
-  .settings-head {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem;
-    padding: 1.1rem 1.25rem 1rem;
-    border-bottom: 1px solid var(--line-soft);
-    background: #0f1a29;
-  }
-  .settings-eyebrow { font-size: .64rem; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
-  .settings-head h2 { margin: .18rem 0 0; font-size: 1.28rem; letter-spacing: -.02em; }
-  .settings-close {
-    flex: none; width: 2rem; height: 2rem; display: grid; place-items: center;
-    background: rgba(16, 27, 43, .7); border: 1px solid var(--line); border-radius: 8px;
-    color: var(--muted); cursor: pointer; font-size: .95rem; line-height: 1;
-  }
-  .settings-close:hover { color: var(--text); border-color: rgba(76, 194, 255, .5); }
-  .settings-body { overflow-y: auto; padding: .35rem 1.25rem 1.5rem; }
+  /* ---------- settings page ---------- */
+  .settings-body { padding: 0; }
   .settings-group { padding: 1rem 0; }
   .settings-group + .settings-group { border-top: 1px solid var(--line-soft); }
   .settings-group h3 {
@@ -224,9 +189,8 @@
   .retention-status-msg.ok { color: var(--emerald); }
   .retention-status-msg.err { color: var(--rose); }
   .signout { margin: .85rem 0 0; display: inline-flex; }
-  .settings-sheet .signout .chip { border-color: rgba(255, 107, 129, .35); color: var(--rose); }
-  .settings-sheet .signout .chip:hover { border-color: rgba(255, 107, 129, .65); color: var(--rose); }
-  body.settings-open { overflow: hidden; }
+  .settings-page .signout .chip { border-color: rgba(255, 107, 129, .35); color: var(--rose); }
+  .settings-page .signout .chip:hover { border-color: rgba(255, 107, 129, .65); color: var(--rose); }
 
   /* ---------- hero ---------- */
   .hero { padding: 4.25rem 0 2.75rem; }
@@ -466,6 +430,14 @@
   .retention-body { margin-top: .25rem; }
   .retention-body p { margin: 0; font-size: .82rem; color: var(--muted); }
 
+  .page-section { padding-top: 2.75rem; }
+  .page-head { margin-bottom: 1.4rem; }
+  .page-head .eyebrow { margin-bottom: .8rem; }
+  .page-head h1 { font-size: clamp(1.8rem, 3.4vw, 2.5rem); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 .55rem; }
+  .page-head .lede { color: var(--muted); margin: 0; max-width: 62ch; }
+  .settings-page .settings-group:first-child { padding-top: 0; }
+  .settings-page .settings-group:last-child { padding-bottom: 0; }
+
   /* ---------- footer ---------- */
   footer {
     border-top: 1px solid var(--line-soft);
@@ -483,11 +455,11 @@
     .grid-two { grid-template-columns: 1fr; }
   }
   @media (max-width: 720px) {
-    /* Settings lives in the nav and is the only way into the drawer, so the
-       links go but the nav itself stays. Sign out stays in the drawer here:
-       the header has no room for a second control. */
-    .topnav a { display: none; }
+    /* Every section is its own page, so the nav links stay on phones and
+       wrap onto a second row. Sign out lives on the Settings page here. */
+    .topnav { flex-wrap: wrap; gap: .35rem .9rem; margin-left: 0; }
     .topnav .nav-signout { display: none; }
+    .hero { padding-top: 2.5rem; }
     .clock { display: none; }
     .hero { padding-top: 3rem; }
     .stats { grid-template-columns: 1fr; }
@@ -519,10 +491,10 @@
       <span class="brand-name">Daygle <span>SSH Honeypot</span></span>
     </a>
     <nav class="topnav">
-      <a href="#overview">Overview</a>
-      <a href="#activity">Activity</a>
-      <a href="#feed">SSH Blocklist Feed</a>
-      <button id="settings-open" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="settings-panel">Settings</button>
+      <a href="/"{% if page == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+      <a href="/activity"{% if page == 'activity' %} aria-current="page"{% endif %}>Activity</a>
+      <a href="/feed"{% if page == 'feed' %} aria-current="page"{% endif %}>SSH Blocklist Feed</a>
+      <a href="/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>Settings</a>
       {% if retention.admin_enabled %}
       <form class="nav-signout" method="post" action="/logout">
         <button type="submit">Sign out</button>
@@ -537,6 +509,7 @@
 </header>
 
 <main>
+{% if page == 'overview' %}
   <section class="hero wrap">
     <span class="eyebrow">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
@@ -658,7 +631,17 @@
         </div>
       </article>
     </div>
+  </section>
+{% elif page == 'activity' %}
+  <section class="wrap page-section">
+    <div class="page-head">
+      <span class="eyebrow">Activity</span>
+      <h1>Recent Activity</h1>
+      <p class="lede">Every connection, credential attempt and client banner the honeypot recorded, newest first.</p>
+    </div>
+{% endif %}
 
+{% if page == 'activity' %}
     <article class="panel" id="activity">
       <div class="panel-head">
         <h2>Recent Activity</h2>
@@ -704,8 +687,15 @@
         </table>
       </div>
     </article>
-
-    <article class="panel" id="feed" style="margin-top: 1rem;">
+  </section>
+{% elif page == 'feed' %}
+  <section class="wrap page-section">
+    <div class="page-head">
+      <span class="eyebrow">Blocklist</span>
+      <h1>SSH Blocklist Feed</h1>
+      <p class="lede">Unique source addresses, most recent first. Copy them or fetch the filtered raw list.</p>
+    </div>
+    <article class="panel" id="feed">
       <div class="panel-head">
         <h2>SSH Blocklist Feed</h2>
         <span class="hint">Unique Source IPs, Most Recent First</span>
@@ -729,31 +719,15 @@
       </ul>
     </article>
   </section>
-</main>
-
-<footer>
-  <div class="wrap">
-    <span>Daygle SSH Honeypot · self-hosted · events stored in SQLite · rendered <span id="generated-at" data-ts="{{ stats.generated_at }}">{{ stats.generated_at | datefmt }}</span></span>
-    <nav class="links">
-      <a href="/api/stats">/api/stats</a>
-      <a href="/api/ips">/api/ips</a>
-      <a href="/ssh-blocklist.txt">/ssh-blocklist.txt</a>
-      <a href="/export.csv">/export.csv</a>
-      <a href="/healthz">/healthz</a>
-    </nav>
-  </div>
-</footer>
-
-<div class="settings-backdrop" id="settings-backdrop" hidden></div>
-<aside class="settings-sheet" id="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title" tabindex="-1" hidden>
-  <div class="settings-head">
-    <div>
-      <div class="settings-eyebrow">Dashboard</div>
-      <h2 id="settings-title">Settings</h2>
+{% elif page == 'settings' %}
+  <section class="wrap page-section">
+    <div class="page-head">
+      <span class="eyebrow">Dashboard</span>
+      <h1>Settings</h1>
+      <p class="lede">Appearance, retention, server facts and session controls.</p>
     </div>
-    <button class="settings-close" id="settings-close" type="button" aria-label="Close settings">✕</button>
-  </div>
-  <div class="settings-body">
+    <article class="panel settings-page" id="settings-panel">
+<div class="settings-body">
     <section class="settings-group" aria-labelledby="settings-appearance">
       <h3 id="settings-appearance">Appearance</h3>
       <p class="settings-help">Applies to this browser only; saved in local storage.</p>
@@ -813,7 +787,7 @@
         Open <a href="/setup">/setup</a> from this machine or a private network to create one.</p>
       {% endif %}
       {% if retention.admin_enabled %}
-      <a class="settings-link" href="#retention" id="settings-retention-link"{% if not retention.enabled %} hidden{% endif %}>
+      <a class="settings-link" href="/#retention" id="settings-retention-link"{% if not retention.enabled %} hidden{% endif %}>
         {{ retention.older_than }} event{{ 's' if retention.older_than != 1 }} older than {{ retention.days }} day{{ 's' if retention.days != 1 }}
       </a>
       {% endif %}
@@ -906,10 +880,27 @@
       {% endif %}
     </section>
   </div>
-</aside>
+    </article>
+  </section>
+{% endif %}
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Daygle SSH Honeypot · self-hosted · events stored in SQLite · rendered <span id="generated-at" data-ts="{{ stats.generated_at }}">{{ stats.generated_at | datefmt }}</span></span>
+    <nav class="links">
+      <a href="/api/stats">/api/stats</a>
+      <a href="/api/ips">/api/ips</a>
+      <a href="/ssh-blocklist.txt">/ssh-blocklist.txt</a>
+      <a href="/export.csv">/export.csv</a>
+      <a href="/healthz">/healthz</a>
+    </nav>
+  </div>
+</footer>
 
 <script nonce="{{ csp_nonce }}">
   const $ = (sel) => document.querySelector(sel);
+  const PAGE = {{ page | tojson }};
   const DEFAULT_DATE_FORMAT = {{ date_format | tojson }};
   const DEFAULT_RELATIVE_FORMAT = {{ relative_format | tojson }};
   const CAN_DELETE = {{ retention.admin_enabled | tojson }};
@@ -988,16 +979,13 @@
   let currentFeed = [];
 
   function applyFormat() {
-    activeDateFormat = $('#format-select').value || DEFAULT_DATE_FORMAT;
-    activeTimezone = $('#timezone-select').value || 'UTC';
-    activeRelativeFormat = $('#relative-select').value || DEFAULT_RELATIVE_FORMAT;
     const statsEl = $('#stat-last');
     if (statsEl && statsEl.dataset.ts) {
       statsEl.textContent = fmtRel(statsEl.dataset.ts);
       $('#stat-last-sub').textContent = fmtTs(statsEl.dataset.ts);
       $('#hero-last').textContent = fmtRel(statsEl.dataset.ts);
-      $('#utc-clock').textContent = fmtTs(new Date().toISOString());
     }
+    $('#utc-clock').textContent = fmtTs(new Date().toISOString());
     const generatedAt = $('#generated-at');
     if (generatedAt) generatedAt.textContent = fmtTs(generatedAt.dataset.ts);
     renderRecent(currentRecent);
@@ -1010,81 +998,12 @@
   }
 
   function initializePreferences() {
-    const sheet = $('#settings-panel');
-    const backdrop = $('#settings-backdrop');
-    const openers = [$('#settings-open')].filter(Boolean);
-    const closeBtn = $('#settings-close');
-    let lastFocused = null;
-
-    // Landmarks behind the drawer. aria-modal claims they are unavailable, so
-    // they also leave the tab order and the accessibility tree while it is open.
-    const pageRegions = [...document.querySelectorAll('.topbar, main, footer')];
-
-    function setSettingsHash(open) {
-      try {
-        if (open) history.replaceState(null, '', '#settings');
-        else if (location.hash === '#settings') {
-          history.replaceState(null, '', location.pathname + location.search);
-        }
-      } catch (_) {
-        // History can be unavailable in a sandboxed frame; the drawer still works.
-      }
+    // Older links and bookmarks used /#settings for the drawer; that section is
+    // now its own page.
+    if (location.hash === '#settings' && PAGE !== 'settings') {
+      location.replace('/settings');
+      return;
     }
-
-    function setSettingsOpen(open) {
-      if (!sheet || !backdrop) return;
-      if (open) lastFocused = document.activeElement;
-      sheet.hidden = !open;
-      backdrop.hidden = !open;
-      document.body.classList.toggle('settings-open', open);
-      pageRegions.forEach((el) => { el.inert = open; });
-      openers.forEach((el) => el.setAttribute('aria-expanded', String(open)));
-      setSettingsHash(open);
-      if (open) (closeBtn || sheet).focus();
-      else if (lastFocused && typeof lastFocused.focus === 'function') lastFocused.focus();
-    }
-
-    function focusableInSheet() {
-      if (!sheet) return [];
-      const selector = 'a[href], button:not([disabled]), input:not([disabled]), ' +
-        'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-      return [...sheet.querySelectorAll(selector)].filter((el) => el.offsetParent !== null);
-    }
-
-    openers.forEach((el) => el.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setSettingsOpen(Boolean(sheet && sheet.hidden));
-    }));
-    closeBtn?.addEventListener('click', () => setSettingsOpen(false));
-    backdrop?.addEventListener('click', () => setSettingsOpen(false));
-    document.addEventListener('keydown', (e) => {
-      if (!sheet || sheet.hidden) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSettingsOpen(false);
-        return;
-      }
-      if (e.key !== 'Tab') return;
-      // The drawer is aria-modal, so keyboard focus has to stay inside it.
-      const items = focusableInSheet();
-      if (items.length === 0) {
-        e.preventDefault();
-        sheet.focus();
-        return;
-      }
-      const first = items[0];
-      const last = items[items.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || !sheet.contains(active))) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && (active === last || !sheet.contains(active))) {
-        e.preventDefault();
-        first.focus();
-      }
-    });
-    $('#settings-retention-link')?.addEventListener('click', () => setSettingsOpen(false));
     $('#reset-prefs')?.addEventListener('click', (e) => {
       e.preventDefault();
       localStorage.removeItem(FORMAT_KEY);
@@ -1092,31 +1011,28 @@
       localStorage.removeItem(RELATIVE_KEY);
       location.reload();
     });
-    wireRetention();
-    wireSession();
-    // Opening /#settings (a bookmark, or a link into this drawer) starts open.
-    if (location.hash === '#settings') setSettingsOpen(true);
-    window.addEventListener('hashchange', () => {
-      const shouldBeOpen = location.hash === '#settings';
-      if (shouldBeOpen !== Boolean(sheet && !sheet.hidden)) setSettingsOpen(shouldBeOpen);
-    });
+    const getPreference = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
+    const savePreference = (key, value) => { try { localStorage.setItem(key, value); } catch (_) { /* preferences still work until reload */ } };
+    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
     const formatSelect = $('#format-select');
     const timezoneSelect = $('#timezone-select');
     const relativeSelect = $('#relative-select');
-    const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    const zones = typeof Intl.supportedValuesOf === 'function'
-      ? ['UTC', browserZone, ...Intl.supportedValuesOf('timeZone')]
-      : ['UTC', browserZone, 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'Europe/Paris', 'Asia/Tokyo', 'Australia/Sydney'];
-    [...new Set(zones)].forEach((zone) => {
-      const option = document.createElement('option');
-      option.value = zone;
-      option.textContent = zone;
-      timezoneSelect.appendChild(option);
-    });
-    const getPreference = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
-    const savePreference = (key, value) => { try { localStorage.setItem(key, value); } catch (_) { /* preferences still work until reload */ } };
+    if (timezoneSelect) {
+      const zones = typeof Intl.supportedValuesOf === 'function'
+        ? ['UTC', browserZone, ...Intl.supportedValuesOf('timeZone')]
+        : ['UTC', browserZone, 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'Europe/Paris', 'Asia/Tokyo', 'Australia/Sydney'];
+      [...new Set(zones)].forEach((zone) => {
+        const option = document.createElement('option');
+        option.value = zone;
+        option.textContent = zone;
+        timezoneSelect.appendChild(option);
+      });
+    }
     const savedFormat = getPreference(FORMAT_KEY);
-    if ([...formatSelect.options].some((option) => option.value === savedFormat)) formatSelect.value = savedFormat;
+    if (formatSelect && [...formatSelect.options].some((option) => option.value === savedFormat)) {
+      formatSelect.value = savedFormat;
+      activeDateFormat = formatSelect.value;
+    }
     let savedZone = getPreference(TIMEZONE_KEY) || browserZone;
     try {
       new Intl.DateTimeFormat('en-US', { timeZone: savedZone });
@@ -1124,18 +1040,26 @@
       // A tampered or no-longer-supported zone must not break rendering.
       savedZone = 'UTC';
     }
-    if (![...timezoneSelect.options].some((option) => option.value === savedZone)) {
-      const option = document.createElement('option');
-      option.value = savedZone;
-      option.textContent = savedZone;
-      timezoneSelect.appendChild(option);
+    activeTimezone = savedZone;
+    if (timezoneSelect) {
+      if (![...timezoneSelect.options].some((option) => option.value === savedZone)) {
+        const option = document.createElement('option');
+        option.value = savedZone;
+        option.textContent = savedZone;
+        timezoneSelect.appendChild(option);
+      }
+      timezoneSelect.value = savedZone;
     }
-    timezoneSelect.value = savedZone;
     const savedRelative = getPreference(RELATIVE_KEY) || DEFAULT_RELATIVE_FORMAT;
-    if ([...relativeSelect.options].some((option) => option.value === savedRelative)) relativeSelect.value = savedRelative;
-    formatSelect.addEventListener('change', () => { savePreference(FORMAT_KEY, formatSelect.value); applyFormat(); });
-    timezoneSelect.addEventListener('change', () => { savePreference(TIMEZONE_KEY, timezoneSelect.value); applyFormat(); });
-    relativeSelect.addEventListener('change', () => { savePreference(RELATIVE_KEY, relativeSelect.value); applyFormat(); });
+    if (relativeSelect && [...relativeSelect.options].some((option) => option.value === savedRelative)) {
+      relativeSelect.value = savedRelative;
+      activeRelativeFormat = relativeSelect.value;
+    }
+    formatSelect?.addEventListener('change', () => { savePreference(FORMAT_KEY, formatSelect.value); activeDateFormat = formatSelect.value; applyFormat(); });
+    timezoneSelect?.addEventListener('change', () => { savePreference(TIMEZONE_KEY, timezoneSelect.value); activeTimezone = timezoneSelect.value; applyFormat(); });
+    relativeSelect?.addEventListener('change', () => { savePreference(RELATIVE_KEY, relativeSelect.value); activeRelativeFormat = relativeSelect.value; applyFormat(); });
+    wireRetention();
+    wireSession();
     applyFormat();
   }
   initializePreferences();
@@ -1408,6 +1332,7 @@
   }
 
   function renderStats(s) {
+    if (!$('#stat-conn24')) return;
     $('#stat-conn24').textContent = s.connections_24h.toLocaleString();
     $('#stat-conn-total').textContent = s.connections_total.toLocaleString() + ' All-Time';
     $('#stat-ips').textContent = s.unique_ips.toLocaleString();
@@ -1429,6 +1354,7 @@
   }
 
   function renderTop(rows) {
+    if (!$('#offenders')) return;
     const max = rows.length ? Math.max(...rows.map((r) => r.connections)) : 1;
     $('#offenders').innerHTML = rows.length ? rows.map((r) => `
       <li>
@@ -1439,6 +1365,7 @@
   }
 
   function renderHourly(hours) {
+    if (!$('#hourly')) return;
     const max = Math.max(1, ...hours.map((h) => h.count));
     $('#hourly').innerHTML = hours.map((h) => `
       <div class="bar-col" title="${esc(h.label)} UTC - ${h.count} connections"
@@ -1446,6 +1373,7 @@
   }
 
   function renderRecent(rows) {
+    if (!$('#recent-body')) return;
     $('#recent-body').innerHTML = rows.length ? rows.map((e) => `
       <tr>
         <td class="mono muted">${esc(fmtTs(e.ts))}</td>
@@ -1460,6 +1388,7 @@
   }
 
   function renderFeed(rows) {
+    if (!$('#feed-list')) return;
     $('#feed-list').innerHTML = rows.length ? rows.map((r) => `
       <li>
         <span class="ip">${esc(r.ip)}${CAN_DELETE ? ` <button class="chip ev-del" data-ip="${esc(r.ip)}" type="button">Del</button>` : ''}</span>
@@ -1582,7 +1511,7 @@
     }
   });
 
-  $('#copy-ips').addEventListener('click', async () => {
+  $('#copy-ips')?.addEventListener('click', async () => {
     try {
       const res = await fetch('/ssh-blocklist.txt', { cache: 'no-store' });
       if (!res.ok) throw new Error('blocklist fetch failed');
