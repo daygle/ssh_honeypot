@@ -310,7 +310,7 @@ class TestAdminAuthGate:
         assert "format-select" in authenticated.text
         assert password not in authenticated.text
 
-    @pytest.mark.parametrize("path", ["/", "/activity", "/feed", "/settings"])
+    @pytest.mark.parametrize("path", ["/", "/activity", "/credentials", "/feed", "/settings"])
     def test_section_pages_require_sign_in(self, admin_client, path):
         c, *_ = admin_client
         res = c.get(path, follow_redirects=False)

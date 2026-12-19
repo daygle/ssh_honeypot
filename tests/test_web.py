@@ -46,7 +46,9 @@ def test_each_section_has_its_own_page(client):
 
     root = client.get("/")
     assert root.status_code == 200
-    for href in ('href="/"', 'href="/activity"', 'href="/feed"', 'href="/settings"'):
+    for href in (
+        'href="/"', 'href="/activity"', 'href="/credentials"', 'href="/feed"', 'href="/settings"'
+    ):
         assert href in root.text
     assert 'aria-current="page">Overview' in root.text
     assert "Top Offenders" in root.text
@@ -62,6 +64,15 @@ def test_each_section_has_its_own_page(client):
     assert "Top Offenders" not in activity.text
     assert 'id="feed-list"' not in activity.text
 
+    credentials = client.get("/credentials")
+    assert credentials.status_code == 200
+    assert 'aria-current="page">Credentials' in credentials.text
+    assert 'id="credential-body"' in credentials.text
+    assert "root" in credentials.text
+    assert "123456" in credentials.text
+    assert 'id="recent-body"' not in credentials.text
+    assert 'id="feed-list"' not in credentials.text
+
     feed = client.get("/feed")
     assert feed.status_code == 200
     assert 'aria-current="page">SSH Blocklist Feed' in feed.text
@@ -73,6 +84,8 @@ def test_each_section_has_its_own_page(client):
     settings = client.get("/settings")
     assert settings.status_code == 200
     assert 'aria-current="page">Settings' in settings.text
+    assert "Preferences" in settings.text
+    assert ">Dashboard<" not in settings.text
     assert "timezone-select" in settings.text
     assert 'id="settings-panel"' in settings.text
     assert 'id="settings-open"' not in settings.text
@@ -161,6 +174,48 @@ def test_dashboard_escapes_attacker_strings(client):
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
     # Event pill is title-cased in the UI.
     assert "<span class=\"badge ev-password\">Password</span>" in html
+
+
+def test_credentials_page_lists_password_and_pubkey_attempts(client):
+    db.record_event("connect", "203.0.113.9", 51234)
+    db.record_event("password", "203.0.113.9", username="admin", detail="hunter2")
+    db.record_event("pubkey", "203.0.113.9", username="git", detail="SHA256:abc123")
+
+    res = client.get("/credentials")
+
+    assert res.status_code == 200
+    html = res.text
+    assert "2 attempts recorded" in html
+    assert "admin" in html
+    assert "hunter2" in html
+    assert "SHA256:abc123" in html
+    # Connection rows belong on Activity, not the credentials page.
+    assert "No credential attempts recorded yet." not in html
+
+
+def test_credentials_page_paginates_all_attempts(client):
+    with db._connect() as conn:
+        conn.executemany(
+            "INSERT INTO events (ts, ip, event, username, detail) VALUES (?, ?, ?, ?, ?)",
+            [
+                ("2026-01-01T00:00:00Z", "203.0.113.9", "password", f"user{i}", f"pass{i}")
+                for i in range(26)
+            ],
+        )
+
+    first = client.get("/credentials")
+    second = client.get("/credentials", params={"page": 2})
+
+    assert "26 attempts recorded" in first.text
+    assert "Page 1 of 2" in first.text
+    assert "pass25" in first.text
+    assert "pass0<" not in first.text
+    assert "Page 2 of 2" in second.text
+    assert "pass0<" in second.text
+    assert "pass25" not in second.text
+    # A malformed or out-of-range page falls back to a valid page.
+    assert "Page 1 of 2" in client.get("/credentials", params={"page": "x"}).text
+    assert "Page 2 of 2" in client.get("/credentials", params={"page": 99}).text
 
 
 def test_api_docs_disabled(client):

@@ -209,6 +209,7 @@ def test_top_nav_moves_between_section_pages(dashboard):
             _sign_in(page, dashboard)
             for href, heading in (
                 ("/activity", "Recent Activity"),
+                ("/credentials", "Credential Attempts"),
                 ("/feed", "SSH Blocklist Feed"),
                 ("/settings", "Settings"),
                 ("/", "Top Offenders"),
@@ -234,7 +235,7 @@ def test_nav_links_stay_reachable_on_a_phone(dashboard):
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
-            for href in ("/", "/activity", "/feed", "/settings"):
+            for href in ("/", "/activity", "/credentials", "/feed", "/settings"):
                 assert page.locator(f'.topnav a[href="{href}"]').is_visible()
             page.locator('.topnav a[href="/settings"]').click()
             page.wait_for_url(re.compile(r"/settings$"))
