@@ -239,10 +239,15 @@ closing it drops the hash again. While it is open the page behind it is marked
   salted PBKDF2 hash and revokes every session, so a copied cookie stops working
   as soon as the password rotates. Installs that use `WEB_ADMIN_USER` and
   `WEB_ADMIN_PASS` are told to change those instead, since there is no stored
-  account to rotate.
+  account to rotate. **Minimum password length** sets how many characters the
+  admin password needs at first-run setup and on change (8 to 128). The value is
+  saved in the database like the retention window, and `PASSWORD_MIN_LENGTH` is
+  the default until one is saved. **Save length** applies it at once to the
+  change-password fields and shows a status line.
 
-Retention changes, purges, "Delete All Records", password changes and
-"Sign out everywhere" are appended to the `admin_actions` table with the acting
+Retention changes, purges, "Delete All Records", password changes, minimum
+password length changes and "Sign out everywhere" are appended to the
+`admin_actions` table with the acting
 username and a short detail. Deletions nobody clicked on are recorded too: the
 hourly retention sweep writes `retention_purged` with the actor `retention`, and
 `maintenance.py purge`, `prune` and `restore` write theirs with the actor
