@@ -16,10 +16,10 @@ import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import (
@@ -901,7 +901,110 @@ def logout(request: Request) -> Response:
 
 
 DASHBOARD_PAGES = frozenset({"overview", "activity", "credentials", "feed", "settings"})
-CREDENTIALS_PER_PAGE = 25
+EVENTS_PER_PAGE = 25
+EVENT_METHODS = ("connect", "password", "pubkey")
+CREDENTIAL_METHODS = ("password", "pubkey")
+EVENT_RANGES = ("any", "1h", "24h", "7d", "30d", "custom")
+RANGE_HOURS = {"1h": 1, "24h": 24, "7d": 24 * 7, "30d": 24 * 30}
+FILTER_KEYS = ("ip", "username", "credential", "method", "range", "after", "before")
+
+
+def _normalize_utc_bound(raw: str) -> str:
+    """Turn a datetime-local or ISO value into the stored UTC timestamp form."""
+    raw = raw.strip()
+    if not raw:
+        return ""
+    dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _event_filters(
+    request: Request, *, credentials_only: bool = False
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """Read event filters from the query string.
+
+    Returns the SQL-ready filters, the raw form values to show back, and any
+    validation errors. Bad time values are dropped rather than raising.
+    """
+    values = {key: request.query_params.get(key, "").strip() for key in FILTER_KEYS}
+    errors: list[str] = []
+    filters: dict[str, str] = {}
+    for key in ("ip", "username", "credential"):
+        if values[key]:
+            filters[key] = values[key][:200]
+    allowed = CREDENTIAL_METHODS if credentials_only else EVENT_METHODS
+    if values["method"]:
+        if values["method"] in allowed:
+            filters["method"] = values["method"]
+        else:
+            errors.append("Unknown method filter.")
+            values["method"] = ""
+    rng = values["range"] or "any"
+    if rng not in EVENT_RANGES:
+        errors.append("Unknown time range filter.")
+        rng = "any"
+    values["range"] = rng
+    if rng in RANGE_HOURS:
+        filters["after"] = (
+            datetime.now(UTC) - timedelta(hours=RANGE_HOURS[rng])
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+    elif rng == "custom":
+        after = before = ""
+        try:
+            after = _normalize_utc_bound(values["after"])
+        except ValueError:
+            errors.append("The start time is not a valid date and time.")
+            values["after"] = ""
+        try:
+            before = _normalize_utc_bound(values["before"])
+        except ValueError:
+            errors.append("The end time is not a valid date and time.")
+            values["before"] = ""
+        if after and before and after > before:
+            errors.append("The start time must be before the end time.")
+        else:
+            if after:
+                filters["after"] = after
+            if before:
+                filters["before"] = before
+    return filters, values, errors
+
+
+def _filter_links(
+    path: str,
+    values: dict[str, str],
+    *,
+    credentials_only: bool,
+    page: int,
+    pages: int,
+) -> tuple[str | None, str | None, str]:
+    """Build the previous/next page links and the filtered CSV export URL."""
+    params: dict[str, str] = {}
+    for key in ("ip", "username", "credential", "method"):
+        if values.get(key):
+            params[key] = values[key]
+    rng = values.get("range", "any")
+    if rng in RANGE_HOURS:
+        params["range"] = rng
+    elif rng == "custom":
+        params["range"] = "custom"
+        if values.get("after"):
+            params["after"] = values["after"]
+        if values.get("before"):
+            params["before"] = values["before"]
+    export_params = dict(params)
+    if credentials_only:
+        export_params["credentials"] = "1"
+    export_url = "/export.csv" + ("?" + urlencode(export_params) if export_params else "")
+    prev_url = None
+    next_url = None
+    if page > 1:
+        prev_url = path + "?" + urlencode({**params, "page": page - 1})
+    if page < pages:
+        next_url = path + "?" + urlencode({**params, "page": page + 1})
+    return prev_url, next_url, export_url
 
 
 def dashboard_page(request: Request, page: str) -> Any:
@@ -920,29 +1023,107 @@ def dashboard_page(request: Request, page: str) -> Any:
         "older_than": db.count_events_older_than_days(days),
         "admin_enabled": admin,
     }
+    activity: list[dict[str, Any]] = []
+    activity_total = 0
+    activity_page = 1
+    activity_pages = 1
+    activity_prev: str | None = None
+    activity_next: str | None = None
+    activity_export = "/export.csv"
+    activity_live = False
+    activity_filters = {key: "" for key in FILTER_KEYS}
+    activity_filters["range"] = "any"
+    activity_errors: list[str] = []
+    activity_filtered = False
     credentials: list[dict[str, Any]] = []
     cred_total = 0
     cred_page = 1
     cred_pages = 1
-    if page == "credentials":
-        cred_total = db.count_credential_attempts()
-        cred_pages = max(1, (cred_total + CREDENTIALS_PER_PAGE - 1) // CREDENTIALS_PER_PAGE)
+    cred_prev: str | None = None
+    cred_next: str | None = None
+    cred_export = "/export.csv?credentials=1"
+    cred_filters = {key: "" for key in FILTER_KEYS}
+    cred_filters["range"] = "any"
+    cred_errors: list[str] = []
+    cred_filtered = False
+    if page in ("activity", "credentials"):
+        credentials_only = page == "credentials"
+        filters, values, errors = _event_filters(
+            request, credentials_only=credentials_only
+        )
+        total = db.count_events(filters, credentials_only=credentials_only)
+        pages = max(1, (total + EVENTS_PER_PAGE - 1) // EVENTS_PER_PAGE)
         try:
             requested = int(request.query_params.get("page", "1"))
         except ValueError:
             requested = 1
-        cred_page = min(max(1, requested), cred_pages)
-        credentials = db.get_credential_rows(
-            limit=CREDENTIALS_PER_PAGE,
-            offset=(cred_page - 1) * CREDENTIALS_PER_PAGE,
+        current = min(max(1, requested), pages)
+        rows, _ = db.query_events(
+            filters,
+            limit=EVENTS_PER_PAGE,
+            offset=(current - 1) * EVENTS_PER_PAGE,
+            credentials_only=credentials_only,
         )
+        prev_url, next_url, export_url = _filter_links(
+            "/" + page,
+            values,
+            credentials_only=credentials_only,
+            page=current,
+            pages=pages,
+        )
+        if credentials_only:
+            credentials = rows
+            cred_total = total
+            cred_page = current
+            cred_pages = pages
+            cred_prev = prev_url
+            cred_next = next_url
+            cred_export = export_url
+            cred_filters = values
+            cred_errors = errors
+            cred_filtered = bool(filters)
+        else:
+            activity = rows
+            activity_total = total
+            activity_page = current
+            activity_pages = pages
+            activity_prev = prev_url
+            activity_next = next_url
+            activity_export = export_url
+            activity_filters = values
+            activity_errors = errors
+            activity_filtered = bool(filters)
+            activity_live = not errors and not any(
+                values.get(key)
+                for key in ("ip", "username", "credential", "method")
+            ) and values.get("range", "any") == "any" and current == 1
     html = templates.get_template("dashboard.html").render(
         page=page,
         stats=stats,
+        activity=activity,
+        activity_total=activity_total,
+        activity_page=activity_page,
+        activity_pages=activity_pages,
+        activity_prev=activity_prev,
+        activity_next=activity_next,
+        activity_export=activity_export,
+        activity_live=activity_live,
+        activity_filters=activity_filters,
+        activity_errors=activity_errors,
+        activity_filtered=activity_filtered,
+        activity_methods=EVENT_METHODS,
+        events_per_page=EVENTS_PER_PAGE,
         credentials=credentials,
         cred_total=cred_total,
         cred_page=cred_page,
         cred_pages=cred_pages,
+        cred_prev=cred_prev,
+        cred_next=cred_next,
+        cred_export=cred_export,
+        cred_filters=cred_filters,
+        cred_errors=cred_errors,
+        cred_filtered=cred_filtered,
+        cred_methods=CREDENTIAL_METHODS,
         honeypot_port=config.HONEYPOT_PORT,
         csp_nonce=nonce,
         date_format=config.DATE_FORMAT,
@@ -1271,10 +1452,19 @@ def export_csv(request: Request) -> Any:
         return setup_response()
     if page_requires_auth(request):
         return login_redirect(request)
+    credentials_only = request.query_params.get("credentials") == "1"
+    filters, _values, _errors = _event_filters(
+        request, credentials_only=credentials_only
+    )
+    filename = (
+        "daygle-ssh-honeypot-credentials.csv"
+        if credentials_only
+        else "daygle-ssh-honeypot-events.csv"
+    )
     return StreamingResponse(
-        db.iter_events_csv(),
+        db.iter_events_csv(filters=filters, credentials_only=credentials_only),
         media_type="text/csv",
-        headers={"Content-Disposition": 'attachment; filename="daygle-ssh-honeypot-events.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

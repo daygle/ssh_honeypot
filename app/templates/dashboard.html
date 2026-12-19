@@ -441,6 +441,29 @@
   .page-head .lede { color: var(--muted); margin: 0; max-width: 62ch; }
   .cred { color: var(--amber); overflow-wrap: anywhere; }
   .pager { display: flex; align-items: center; gap: .75rem; margin-top: 1rem; color: var(--muted); font-size: .8rem; }
+  .filter-form {
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: .65rem .7rem; align-items: end;
+    margin-bottom: 1rem; padding: .85rem;
+    border: 1px solid var(--line-soft); border-radius: 10px;
+    background: rgba(7, 11, 18, .35);
+  }
+  .filter-field { min-width: 0; }
+  .filter-field label {
+    display: block; margin-bottom: .25rem; color: var(--dim);
+    font-size: .62rem; letter-spacing: .1em; text-transform: uppercase;
+  }
+  .filter-field input, .filter-field select {
+    width: 100%; padding: .42rem .5rem; color: var(--text);
+    background: rgba(7, 11, 18, .7); border: 1px solid var(--line); border-radius: 8px;
+    font: inherit; font-size: .78rem;
+  }
+  .filter-field input:focus, .filter-field select:focus { outline: none; border-color: var(--sky); }
+  .filter-field input[type="datetime-local"] { color-scheme: dark; }
+  .filter-custom { display: contents; }
+  .filter-custom[hidden] { display: none; }
+  .filter-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+  .filter-errors { grid-column: 1 / -1; margin: 0; color: var(--rose); font-size: .78rem; }
   .pager .chip { font-size: .74rem; }
   .settings-page .settings-group:first-child { padding-top: 0; }
   .settings-page .settings-group:last-child { padding-bottom: 0; }
@@ -459,6 +482,7 @@
 
   @media (max-width: 1020px) {
     .stats { grid-template-columns: repeat(2, 1fr); }
+    .filter-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .grid-two { grid-template-columns: 1fr; }
   }
   @media (max-width: 720px) {
@@ -508,6 +532,9 @@
     .feed li { flex-wrap: wrap; gap: .25rem .75rem; padding: .6rem .85rem; }
     .feed .ip { min-width: 0; flex: 1 1 auto; }
     .feed .meta { flex-basis: 100%; margin-left: 0; text-align: left; }
+    .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .7rem; }
+    .filter-custom { display: grid; grid-template-columns: 1fr; gap: .65rem; grid-column: 1 / -1; }
+    .filter-actions .chip { flex: 1 1 auto; justify-content: center; }
   }
 </style>
 </head>
@@ -544,8 +571,63 @@
   </div>
 </header>
 
-<main>
-{% if page == 'overview' %}
+{% macro filter_form(action, values, methods, errors, export_url) %}
+{% set fid = action[1:] %}
+<form class="filter-form" method="get" action="{{ action }}">
+  <div class="filter-field">
+    <label for="{{ fid }}-ip">IP address</label>
+    <input id="{{ fid }}-ip" name="ip" type="text" value="{{ values.ip }}" placeholder="e.g. 203.0.113">
+  </div>
+  <div class="filter-field">
+    <label for="{{ fid }}-username">Username</label>
+    <input id="{{ fid }}-username" name="username" type="text" value="{{ values.username }}" placeholder="e.g. root">
+  </div>
+  <div class="filter-field">
+    <label for="{{ fid }}-credential">Password or key</label>
+    <input id="{{ fid }}-credential" name="credential" type="text" value="{{ values.credential }}" placeholder="Text to match">
+  </div>
+  <div class="filter-field">
+    <label for="{{ fid }}-method">Method</label>
+    <select id="{{ fid }}-method" name="method">
+      <option value="">Any method</option>
+      {% for method in methods %}
+      <option value="{{ method }}"{% if values.method == method %} selected{% endif %}>{{ method | title }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="filter-field">
+    <label for="{{ fid }}-range">Time range</label>
+    <select id="{{ fid }}-range" name="range">
+      <option value="any"{% if values.range == 'any' %} selected{% endif %}>Any time</option>
+      <option value="1h"{% if values.range == '1h' %} selected{% endif %}>Last hour</option>
+      <option value="24h"{% if values.range == '24h' %} selected{% endif %}>Last 24 hours</option>
+      <option value="7d"{% if values.range == '7d' %} selected{% endif %}>Last 7 days</option>
+      <option value="30d"{% if values.range == '30d' %} selected{% endif %}>Last 30 days</option>
+      <option value="custom"{% if values.range == 'custom' %} selected{% endif %}>Custom range</option>
+    </select>
+  </div>
+  <div class="filter-custom"{% if values.range != 'custom' %} hidden{% endif %}>
+    <div class="filter-field">
+      <label for="{{ fid }}-after">After (UTC)</label>
+      <input id="{{ fid }}-after" name="after" type="datetime-local" value="{{ values.after }}">
+    </div>
+    <div class="filter-field">
+      <label for="{{ fid }}-before">Before (UTC)</label>
+      <input id="{{ fid }}-before" name="before" type="datetime-local" value="{{ values.before }}">
+    </div>
+  </div>
+  {% if errors %}
+  <p class="filter-errors" role="alert">{{ errors | join(' ') }}</p>
+  {% endif %}
+  <div class="filter-actions">
+    <button class="chip" type="submit">Apply filters</button>
+    <a class="chip" href="{{ action }}">Reset</a>
+    <a class="chip" href="{{ export_url }}">Export filtered CSV</a>
+  </div>
+</form>
+{% endmacro %}
+
+<main>{% if page == 'overview' %}
   <section class="hero wrap">
     <span class="eyebrow">
       <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
@@ -681,13 +763,14 @@
     <article class="panel" id="activity">
       <div class="panel-head">
         <h2>Recent Activity</h2>
-        <span class="hint">Newest First</span>
+        <span class="hint" id="activity-hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · Newest First{% if not activity_live %} · Live updates paused{% endif %}</span>
         <span class="spacer"></span>
         <div class="head-actions">
-          <a class="chip" href="/export.csv">Export CSV</a>
+          <a class="chip" href="{{ activity_export }}">Export CSV</a>
           {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
         </div>
       </div>
+      {{ filter_form('/activity', activity_filters, activity_methods, activity_errors, activity_export) }}
       <div class="table-scroll">
         <table>
           <thead>
@@ -703,9 +786,9 @@
             </tr>
           </thead>
           <tbody id="recent-body">
-            {% for e in stats.recent %}
+            {% for e in activity %}
             <tr>
-              <td class="mono muted" data-label="Time">{{ e.ts.replace('T', ' ').replace('Z', '') }}</td>
+              <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
               <td class="mono" data-label="IP">{{ e.ip }}</td>
               <td class="mono dimmed" data-label="Port">{{ e.ip_port if e.ip_port is not none else '-' }}</td>
               <td data-label="Event"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
@@ -717,10 +800,15 @@
               </td>{% endif %}
             </tr>
             {% else %}
-            <tr class="empty-row"><td colspan="{{ 8 if retention.admin_enabled else 7 }}">No attempts recorded yet - the honeypot is listening.</td></tr>
+            <tr class="empty-row"><td colspan="{{ 8 if retention.admin_enabled else 7 }}">{% if activity_filtered %}No events match these filters.{% else %}No attempts recorded yet - the honeypot is listening.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
+      </div>
+      <div class="pager" id="activity-pager"{% if activity_pages <= 1 %} hidden{% endif %}>
+        {% if activity_prev %}<a class="chip" href="{{ activity_prev }}">← Newer</a>{% endif %}
+        <span>Page {{ activity_page }} of {{ activity_pages }}</span>
+        {% if activity_next %}<a class="chip" href="{{ activity_next }}">Older →</a>{% endif %}
       </div>
     </article>
   </section>
@@ -734,12 +822,13 @@
     <article class="panel" id="credentials">
       <div class="panel-head">
         <h2>Captured Credentials</h2>
-        <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }} recorded</span>
+        <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }}{% if cred_filtered %} matched{% else %} recorded{% endif %}</span>
         <span class="spacer"></span>
         <div class="head-actions">
-          <a class="chip" href="/export.csv">Export CSV</a>
+          <a class="chip" href="{{ cred_export }}">Export CSV</a>
         </div>
       </div>
+      {{ filter_form('/credentials', cred_filters, cred_methods, cred_errors, cred_export) }}
       <div class="table-scroll">
         <table>
           <thead>
@@ -763,16 +852,16 @@
               <td class="mono dimmed" data-label="Banner">{{ e.client_version or '-' }}</td>
             </tr>
             {% else %}
-            <tr class="empty-row"><td colspan="6">No credential attempts recorded yet.</td></tr>
+            <tr class="empty-row"><td colspan="6">{% if cred_filtered %}No credential attempts match these filters.{% else %}No credential attempts recorded yet.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
       {% if cred_pages > 1 %}
       <div class="pager">
-        {% if cred_page > 1 %}<a class="chip" href="/credentials?page={{ cred_page - 1 }}">← Newer</a>{% endif %}
+        {% if cred_prev %}<a class="chip" href="{{ cred_prev }}">← Newer</a>{% endif %}
         <span>Page {{ cred_page }} of {{ cred_pages }}</span>
-        {% if cred_page < cred_pages %}<a class="chip" href="/credentials?page={{ cred_page + 1 }}">Older →</a>{% endif %}
+        {% if cred_next %}<a class="chip" href="{{ cred_next }}">Older →</a>{% endif %}
       </div>
       {% endif %}
     </article>
@@ -1000,6 +1089,8 @@
   // something sensible to save instead of an empty field.
   let lastRetentionDays = DEFAULT_RETENTION_DAYS > 0 ? DEFAULT_RETENTION_DAYS : 30;
   const RECENT_COLSPAN = CAN_DELETE ? 8 : 7;
+  const RECENT_LIVE = {{ activity_live | tojson }};
+  const RECENT_PER_PAGE = {{ events_per_page | tojson }};
   let activeDateFormat = DEFAULT_DATE_FORMAT;
   let activeTimezone = 'UTC';
   let activeRelativeFormat = DEFAULT_RELATIVE_FORMAT;
@@ -1081,7 +1172,7 @@
     renderFeed(currentFeed);
     // The admin audit list is rendered server-side with DATE_FORMAT and has no
     // JSON feed to redraw, so its stamps are re-formatted in place.
-    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts]').forEach((el) => {
+    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts], #recent-body [data-ts]').forEach((el) => {
       el.textContent = fmtTs(el.dataset.ts);
     });
   }
@@ -1156,6 +1247,14 @@
     formatSelect?.addEventListener('change', () => { savePreference(FORMAT_KEY, formatSelect.value); activeDateFormat = formatSelect.value; applyFormat(); });
     timezoneSelect?.addEventListener('change', () => { savePreference(TIMEZONE_KEY, timezoneSelect.value); activeTimezone = timezoneSelect.value; applyFormat(); });
     relativeSelect?.addEventListener('change', () => { savePreference(RELATIVE_KEY, relativeSelect.value); activeRelativeFormat = relativeSelect.value; applyFormat(); });
+    document.querySelectorAll('.filter-form').forEach((form) => {
+      const select = form.querySelector('select[name="range"]');
+      const custom = form.querySelector('.filter-custom');
+      if (!select || !custom) return;
+      const sync = () => { custom.hidden = select.value !== 'custom'; };
+      select.addEventListener('change', sync);
+      sync();
+    });
     wireRetention();
     wireSession();
     applyFormat();
@@ -1471,7 +1570,7 @@
   }
 
   function renderRecent(rows) {
-    if (!$('#recent-body')) return;
+    if (!RECENT_LIVE || !$('#recent-body')) return;
     $('#recent-body').innerHTML = rows.length ? rows.map((e) => `
       <tr>
         <td class="mono muted" data-label="Time">${esc(fmtTs(e.ts))}</td>
@@ -1483,6 +1582,25 @@
         <td class="mono dimmed" data-label="Banner">${esc(e.client_version) || '-'}</td>
         ${CAN_DELETE ? `<td data-label="Actions"><button class="chip ev-del" data-id="${esc(e.id)}" type="button">Delete</button></td>` : ''}
       </tr>`).join('') : `<tr class="empty-row"><td colspan="${RECENT_COLSPAN}">No attempts recorded yet - the honeypot is listening.</td></tr>`;
+  }
+
+  // Live refresh replaces the table on unfiltered page 1, so the count and the
+  // pager have to follow it: when the 26th event arrives, the Older link must
+  // appear without a manual reload.
+  function renderActivityPager(total) {
+    if (!RECENT_LIVE) return;
+    const pager = $('#activity-pager');
+    const hint = $('#activity-hint');
+    if (!pager) return;
+    const pages = Math.max(1, Math.ceil(total / RECENT_PER_PAGE));
+    if (hint) hint.textContent = `${total} event${total === 1 ? '' : 's'} · Newest First`;
+    if (pages <= 1) {
+      pager.hidden = true;
+      pager.innerHTML = '';
+      return;
+    }
+    pager.hidden = false;
+    pager.innerHTML = `<span>Page 1 of ${pages}</span><a class="chip" href="/activity?page=2">Older →</a>`;
   }
 
   function renderFeed(rows) {
@@ -1510,6 +1628,7 @@
       currentRecent = s.recent;
       currentFeed = s.ips;
       renderRecent(currentRecent);
+      renderActivityPager(s.events_total ?? 0);
       renderFeed(currentFeed);
       $('#pill').classList.remove('stale');
       $('#pill-text').textContent = 'Live · Port ' + {{ honeypot_port | tojson }};
@@ -1568,6 +1687,7 @@
     try {
       await adminFetch('/api/events/' + encodeURIComponent(id), { method: 'DELETE' });
       delButtonState(btn, 'ok');
+      if (!RECENT_LIVE) { window.location.reload(); return; }
       // Refresh the dashboard so the row disappears from recent + feed + stats.
       await refresh();
     } catch (err) {
@@ -1602,6 +1722,7 @@
     purgeAllBtn.disabled = true;
     try {
       await adminFetch('/api/events/all', { method: 'DELETE' });
+      if (!RECENT_LIVE) { window.location.reload(); return; }
       await refresh();
     } catch (_) {
       purgeAllBtn.disabled = false;

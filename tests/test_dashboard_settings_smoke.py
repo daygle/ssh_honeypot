@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -692,6 +693,191 @@ def test_sign_in_page_reports_a_wrong_password(dashboard):
             # The username is kept so the reader only retypes the password.
             assert page.input_value("#username") == USER
             assert page.input_value("#password") == ""
+        finally:
+            context.close()
+            browser.close()
+
+
+def _insert_event(ts: str, ip: str, event: str, username=None, detail=None, banner=None) -> None:
+    with sqlite3.connect(SMOKE_DB_PATH) as conn:
+        conn.execute(
+            "INSERT INTO events (ts, ip, ip_port, event, username, detail, client_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (ts, ip, 40000, event, username, detail, banner),
+        )
+
+
+def test_event_filters_and_filtered_csv_export(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _insert_event(now, "192.0.2.77", "password", "filtroot", "smokefilterpw", "SSH-2.0-FilterBanner")
+    _insert_event(now, "192.0.2.78", "connect", banner="SSH-2.0-OtherBanner")
+    _insert_event("2020-01-01T00:00:00Z", "192.0.2.79", "password", "filtroot", "oldfilterpw")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+
+            page.goto(dashboard + "/activity", wait_until="load")
+            page.fill("#activity-ip", "192.0.2.77")
+            page.select_option("#activity-method", "password")
+            page.select_option("#activity-range", "custom")
+            assert page.locator("#activity-after").is_visible()
+            page.fill("#activity-after", "2025-01-01T00:00")
+            page.fill("#activity-before", "2030-01-01T00:00")
+            page.click("#activity button[type=submit]")
+            page.wait_for_url(re.compile(r"/activity\?.*ip=192\.0\.2\.77"))
+            body = page.locator("#recent-body")
+            assert "192.0.2.77" in body.inner_text()
+            assert "192.0.2.78" not in body.inner_text()
+            assert "192.0.2.79" not in body.inner_text()
+            hint = page.locator("#activity .panel-head .hint").inner_text()
+            assert "1 event matched" in hint
+            assert "Live updates paused" in hint
+
+            export_href = page.locator('#activity a:has-text("Export filtered CSV")').get_attribute("href")
+            assert export_href.startswith("/export.csv?")
+            assert "ip=192.0.2.77" in export_href
+            assert "credentials=1" not in export_href
+            csv_text = page.evaluate(
+                "async (url) => (await fetch(url)).text()", export_href
+            )
+            lines = csv_text.strip().splitlines()
+            assert len(lines) == 2
+            assert "smokefilterpw" in lines[1]
+            assert "oldfilterpw" not in csv_text
+            assert "OtherBanner" not in csv_text
+
+            # A custom start in the future matches nothing and pauses live updates.
+            page.fill("#activity-after", "2035-01-01T00:00")
+            page.fill("#activity-before", "2036-01-01T00:00")
+            page.click("#activity button[type=submit]")
+            page.wait_for_url(re.compile(r"after=2035-01-01T00%3A00"))
+            assert "No events match these filters." in page.locator("#recent-body").inner_text()
+            assert "No attempts recorded yet" not in page.locator("#recent-body").inner_text()
+
+            page.goto(dashboard + "/credentials", wait_until="load")
+            page.fill("#credentials-credential", "smokefilterpw")
+            page.select_option("#credentials-method", "password")
+            page.click("#credentials button[type=submit]")
+            page.wait_for_url(re.compile(r"/credentials\?.*credential=smokefilterpw"))
+            cred_body = page.locator("#credential-body")
+            assert "smokefilterpw" in cred_body.inner_text()
+            assert "OtherBanner" not in cred_body.inner_text()
+            assert "oldfilterpw" not in cred_body.inner_text()
+            assert "1 attempt matched" in page.locator("#credentials .panel-head .hint").inner_text()
+            cred_export = page.locator('#credentials a:has-text("Export filtered CSV")').get_attribute("href")
+            assert "credentials=1" in cred_export
+            assert "credential=smokefilterpw" in cred_export
+            cred_csv = page.evaluate("async (url) => (await fetch(url)).text()", cred_export)
+            cred_lines = cred_csv.strip().splitlines()
+            assert len(cred_lines) == 2
+            assert "smokefilterpw" in cred_lines[1]
+            assert "OtherBanner" not in cred_csv
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_filtered_activity_timestamps_use_saved_display_preferences(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    _insert_event("2026-02-15T14:03:22Z", "192.0.2.88", "password", "prefuser", "prefpw")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            _open_settings(page)
+            page.select_option("#format-select", "%d/%m/%Y %H:%M:%S %Z")
+            page.goto(dashboard + "/activity?ip=192.0.2.88", wait_until="load")
+            cell = page.locator('#recent-body [data-ts="2026-02-15T14:03:22Z"]')
+            cell.wait_for()
+            assert cell.inner_text().strip() == "15/02/2026 14:03:22 UTC"
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_filter_form_fits_on_a_phone(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            for path in ("/activity", "/credentials"):
+                page.goto(dashboard + path, wait_until="load")
+                assert page.locator(".filter-form").is_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+                assert page.locator(".filter-actions .chip").count() == 3
+                for index in range(3):
+                    chip = page.locator(".filter-actions .chip").nth(index)
+                    box = chip.bounding_box()
+                    assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
+            page.goto(dashboard + "/activity", wait_until="load")
+            page.select_option("#activity-range", "custom")
+            assert page.locator("#activity-after").is_visible()
+            assert page.locator("#activity-before").is_visible()
+            width = page.locator("#activity-after").bounding_box()["width"]
+            assert width > 200, f"date field too narrow on phone: {width}"
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_live_refresh_updates_activity_pager_when_total_grows(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+
+            # The database holds fewer than 25 events, so the server renders no
+            # pager. Pretend the 26th event arrives by bumping events_total in
+            # the live stats response; refresh() must show the Older link.
+            def bump_stats(route):
+                resp = route.fetch()
+                data = resp.json()
+                data["events_total"] = 26
+                route.fulfill(response=resp, body=json.dumps(data))
+
+            page.route("**/api/stats", bump_stats)
+            page.goto(dashboard + "/activity", wait_until="load")
+            pager = page.locator("#activity-pager")
+            pager.locator('a:has-text("Older")').wait_for(timeout=5000)
+            assert pager.is_visible()
+            assert "Page 1 of 2" in pager.inner_text()
+            assert pager.locator('a:has-text("Older")').get_attribute("href") == "/activity?page=2"
+            hint = page.locator("#activity-hint").inner_text()
+            assert "26 events" in hint
+            assert "Live updates paused" not in hint
+
+            # When the total drops back to one page, the pager hides again.
+            def shrink_stats(route):
+                resp = route.fetch()
+                route.fulfill(response=resp, body=json.dumps({**resp.json(), "events_total": 3}))
+
+            page.unroute("**/api/stats", bump_stats)
+            page.route("**/api/stats", shrink_stats)
+            page.reload(wait_until="load")
+            page.wait_for_selector("#activity-pager", state="hidden")
+            assert "3 events" in page.locator("#activity-hint").inner_text()
         finally:
             context.close()
             browser.close()
