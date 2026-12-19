@@ -67,6 +67,30 @@ def test_normalize_ip(raw, expected):
     assert honeypot._normalize_ip(raw) == expected
 
 
+def test_connections_without_a_valid_peer_are_not_recorded():
+    class _Conn:
+        def __init__(self, peername):
+            self.peername = peername
+            self.closed = False
+
+        def get_extra_info(self, name):
+            return self.peername if name == "peername" else None
+
+        def close(self):
+            self.closed = True
+
+    for peername in (None, "not-an-ip", ("not-an-ip", 1234), ("", 1234)):
+        server = honeypot.DaygleSSHServer()
+        conn = _Conn(peername)
+        server.connection_made(conn)
+        server._record("password", "root", "hunter2")
+        assert conn.closed is True
+        assert server._ip == "unknown"
+
+    assert db.wait_for_pending(5)
+    assert db.get_ip_rows() == []
+
+
 def test_listening_reports_acceptor_state(monkeypatch):
     class _Acceptor:
         def __init__(self, serving):
