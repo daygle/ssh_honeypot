@@ -337,6 +337,39 @@
   }
   .offenders .empty { color: var(--dim); grid-template-columns: 1fr; font-size: .88rem; }
 
+  /* ---------- credential summary ---------- */
+  .cred-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+  .cred-summary h3 {
+    margin: 0 0 .45rem;
+    font-family: var(--mono); font-size: .68rem;
+    letter-spacing: .09em; text-transform: uppercase; color: var(--dim);
+  }
+  .cred-list { list-style: none; margin: 0; padding: 0; }
+  .cred-list li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: .75rem;
+    padding: .32rem 0;
+    border-top: 1px solid var(--line-soft);
+    font-size: .84rem;
+  }
+  .cred-list li:first-child { border-top: 0; }
+  .cred-list .value {
+    font-family: var(--mono); color: var(--text);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .cred-list .count {
+    font-family: var(--mono); color: var(--muted);
+    text-align: right;
+  }
+  .cred-list .empty { display: block; color: var(--dim); font-size: .84rem; }
+  .cred-summary-panel { margin-bottom: 1rem; }
+
   /* ---------- hourly chart ---------- */
   .chart {
     display: flex; align-items: flex-end; gap: 4px;
@@ -442,7 +475,7 @@
   .cred { color: var(--amber); overflow-wrap: anywhere; }
   .pager { display: flex; align-items: center; gap: .75rem; margin-top: 1rem; color: var(--muted); font-size: .8rem; }
   .filter-form {
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: .65rem .7rem; align-items: end;
     margin-bottom: 1rem; padding: .85rem;
     border: 1px solid var(--line-soft); border-radius: 10px;
@@ -464,6 +497,10 @@
   .filter-custom[hidden] { display: none; }
   .filter-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   .filter-errors { grid-column: 1 / -1; margin: 0; color: var(--rose); font-size: .78rem; }
+  .sort-link { color: inherit; text-decoration: none; }
+  .sort-link:hover { color: var(--sky); }
+  .sort-link.active { color: var(--sky); }
+  .filter-field.phone-sort { display: none; }
   .pager .chip { font-size: .74rem; }
   .ip-link { color: inherit; text-decoration: none; border-bottom: 1px dotted rgba(76, 194, 255, .45); }
   .ip-link:hover { color: var(--sky); border-bottom-color: var(--sky); }
@@ -542,6 +579,9 @@
     .table-scroll tbody .ev-del { margin-left: 0; }
     .feed li { flex-wrap: wrap; gap: .25rem .75rem; padding: .6rem .85rem; }
     .feed .ip { min-width: 0; flex: 1 1 auto; }
+    .cred-summary { grid-template-columns: 1fr; gap: 1rem; }
+    /* Table headers are hidden on phones, so sort controls move into the form. */
+    .filter-field.phone-sort { display: block; }
     .feed .meta { flex-basis: 100%; margin-left: 0; text-align: left; }
     .filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: .7rem; }
     .filter-custom { display: grid; grid-template-columns: 1fr; gap: .65rem; grid-column: 1 / -1; }
@@ -582,9 +622,24 @@
   </div>
 </header>
 
-{% macro filter_form(action, values, methods, errors, export_url) %}
+{% macro filter_form(action, values, methods, errors, export_url, page_sizes, sort, direction, per_page) %}
 {% set fid = action[1:] %}
 <form class="filter-form" method="get" action="{{ action }}">
+  <div class="filter-field phone-sort">
+    <label for="{{ fid }}-sort">Sort by</label>
+    <select id="{{ fid }}-sort" name="sort">
+      <option value="time"{% if sort == 'time' %} selected{% endif %}>Time</option>
+      <option value="ip"{% if sort == 'ip' %} selected{% endif %}>IP address</option>
+      <option value="username"{% if sort == 'username' %} selected{% endif %}>Username</option>
+    </select>
+  </div>
+  <div class="filter-field phone-sort">
+    <label for="{{ fid }}-dir">Order</label>
+    <select id="{{ fid }}-dir" name="dir">
+      <option value="desc"{% if direction == 'desc' %} selected{% endif %}>Descending</option>
+      <option value="asc"{% if direction == 'asc' %} selected{% endif %}>Ascending</option>
+    </select>
+  </div>
   <div class="filter-field">
     <label for="{{ fid }}-ip">IP address</label>
     <input id="{{ fid }}-ip" name="ip" type="text" value="{{ values.ip }}" placeholder="e.g. 203.0.113">
@@ -617,6 +672,14 @@
       <option value="custom"{% if values.range == 'custom' %} selected{% endif %}>Custom range</option>
     </select>
   </div>
+  <div class="filter-field">
+    <label for="{{ fid }}-per-page">Rows per page</label>
+    <select id="{{ fid }}-per-page" name="per_page">
+      {% for size in page_sizes %}
+      <option value="{{ size }}"{% if per_page == size %} selected{% endif %}>{{ size }}</option>
+      {% endfor %}
+    </select>
+  </div>
   <div class="filter-custom"{% if values.range != 'custom' %} hidden{% endif %}>
     <div class="filter-field">
       <label for="{{ fid }}-after">After (UTC)</label>
@@ -636,6 +699,10 @@
     <a class="chip" href="{{ export_url }}">Export filtered CSV</a>
   </div>
 </form>
+{% endmacro %}
+
+{% macro sort_th(label, key, sort, direction, links) %}
+<th><a class="sort-link{% if sort == key %} active{% endif %}" href="{{ links[key] }}">{{ label }}{% if sort == key %} <span aria-hidden="true">{{ '↓' if direction == 'desc' else '↑' }}</span>{% endif %}</a></th>
 {% endmacro %}
 
 <main>{% if page == 'overview' %}
@@ -774,23 +841,23 @@
     <article class="panel" id="activity">
       <div class="panel-head">
         <h2>Recent Activity</h2>
-        <span class="hint" id="activity-hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · Newest First{% if not activity_live %} · Live updates paused{% endif %}</span>
+        <span class="hint" id="activity-hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · {{ activity_sort_hint }}{% if not activity_live %} · Live updates paused{% endif %}</span>
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="{{ activity_export }}">Export CSV</a>
           {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
         </div>
       </div>
-      {{ filter_form('/activity', activity_filters, activity_methods, activity_errors, activity_export) }}
+      {{ filter_form('/activity', activity_filters, activity_methods, activity_errors, activity_export, page_sizes, activity_sort, activity_dir, activity_per_page) }}
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Source IP</th>
+              {{ sort_th('Time', 'time', activity_sort, activity_dir, activity_sort_links) }}
+              {{ sort_th('Source IP', 'ip', activity_sort, activity_dir, activity_sort_links) }}
               <th>Port</th>
               <th>Event</th>
-              <th>Username</th>
+              {{ sort_th('Username', 'username', activity_sort, activity_dir, activity_sort_links) }}
               <th>Credential</th>
               <th>Client Banner</th>
               {% if retention.admin_enabled %}<th>Actions</th>{% endif %}
@@ -830,24 +897,62 @@
       <h1>Credential Attempts</h1>
       <p class="lede">Every username and password, or username and public key, that a client tried. Newest first.</p>
     </div>
+    <article class="panel cred-summary-panel" id="credential-summary">
+      <div class="panel-head">
+        <h2>Credential Summary</h2>
+        <span class="hint">Most Tried · All Time · Top 5</span>
+      </div>
+      <div class="cred-summary">
+        <div>
+          <h3>Usernames</h3>
+          <ol class="cred-list" id="top-usernames">
+            {% for row in cred_summary.usernames %}
+            <li><span class="value" title="{{ row.value }}">{{ row.value }}</span><span class="count">{{ row.count }}</span></li>
+            {% else %}
+            <li class="empty">No usernames recorded yet.</li>
+            {% endfor %}
+          </ol>
+        </div>
+        <div>
+          <h3>Passwords / Keys</h3>
+          <ol class="cred-list" id="top-passwords">
+            {% for row in cred_summary.passwords %}
+            <li><span class="value cred" title="{{ row.value }}">{{ row.value }}</span><span class="count">{{ row.count }}</span></li>
+            {% else %}
+            <li class="empty">No passwords or keys recorded yet.</li>
+            {% endfor %}
+          </ol>
+        </div>
+        <div>
+          <h3>Username / Password Pairs</h3>
+          <ol class="cred-list" id="top-pairs">
+            {% for row in cred_summary.pairs %}
+            <li><span class="value" title="{{ row.username }} / {{ row.detail }}">{{ row.username }} / {{ row.detail }}</span><span class="count">{{ row.count }}</span></li>
+            {% else %}
+            <li class="empty">No username/password pairs recorded yet.</li>
+            {% endfor %}
+          </ol>
+        </div>
+      </div>
+    </article>
     <article class="panel" id="credentials">
       <div class="panel-head">
         <h2>Captured Credentials</h2>
-        <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }}{% if cred_filtered %} matched{% else %} recorded{% endif %}</span>
+        <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }}{% if cred_filtered %} matched{% else %} recorded{% endif %} · {{ cred_sort_hint }}</span>
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="{{ cred_export }}">Export CSV</a>
         </div>
       </div>
-      {{ filter_form('/credentials', cred_filters, cred_methods, cred_errors, cred_export) }}
+      {{ filter_form('/credentials', cred_filters, cred_methods, cred_errors, cred_export, page_sizes, cred_sort, cred_dir, cred_per_page) }}
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Source IP</th>
+              {{ sort_th('Time', 'time', cred_sort, cred_dir, cred_sort_links) }}
+              {{ sort_th('Source IP', 'ip', cred_sort, cred_dir, cred_sort_links) }}
               <th>Method</th>
-              <th>Username</th>
+              {{ sort_th('Username', 'username', cred_sort, cred_dir, cred_sort_links) }}
               <th>Password / Key</th>
               <th>Client Banner</th>
             </tr>
@@ -1734,6 +1839,13 @@
   // Live refresh replaces the table on unfiltered page 1, so the count and the
   // pager have to follow it: when the 26th event arrives, the Older link must
   // appear without a manual reload.
+  function encodeTimeCursor(row) {
+    const payload = JSON.stringify({ s: 'time', d: 'desc', k: row.ts || '', i: row.id });
+    let binary = '';
+    new TextEncoder().encode(payload).forEach((b) => { binary += String.fromCharCode(b); });
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
   function renderActivityPager(total) {
     if (!RECENT_LIVE) return;
     const pager = $('#activity-pager');
@@ -1747,7 +1859,9 @@
       return;
     }
     pager.hidden = false;
-    pager.innerHTML = `<span>Page 1 of ${pages}</span><a class="chip" href="/activity?page=2">Older →</a>`;
+    const last = currentRecent.length ? currentRecent[currentRecent.length - 1] : null;
+    const next = last ? `/activity?page=2&cursor=${encodeTimeCursor(last)}` : '/activity?page=2';
+    pager.innerHTML = `<span>Page 1 of ${pages}</span><a class="chip" href="${next}">Older →</a>`;
   }
 
   function renderFeed(rows) {

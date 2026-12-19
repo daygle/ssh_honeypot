@@ -902,6 +902,8 @@ def logout(request: Request) -> Response:
 
 DASHBOARD_PAGES = frozenset({"overview", "activity", "credentials", "feed", "settings"})
 EVENTS_PER_PAGE = 25
+PAGE_SIZES = (25, 50, 100)
+EVENT_SORTS = ("time", "ip", "username")
 EVENT_METHODS = ("connect", "password", "pubkey")
 CREDENTIAL_METHODS = ("password", "pubkey")
 EVENT_RANGES = ("any", "1h", "24h", "7d", "30d", "custom")
@@ -972,15 +974,40 @@ def _event_filters(
     return filters, values, errors
 
 
-def _filter_links(
-    path: str,
+def _read_paging(request: Request) -> tuple[str, str, int]:
+    """Read sort, direction and page size, falling back to safe defaults."""
+    sort = request.query_params.get("sort", "time").strip().lower()
+    if sort not in EVENT_SORTS:
+        sort = "time"
+    default_dir = "desc" if sort == "time" else "asc"
+    direction = request.query_params.get("dir", "").strip().lower()
+    if direction not in ("asc", "desc"):
+        direction = default_dir
+    raw = request.query_params.get("per_page", "").strip()
+    try:
+        per_page = int(raw)
+    except ValueError:
+        per_page = EVENTS_PER_PAGE
+    if per_page not in PAGE_SIZES:
+        per_page = EVENTS_PER_PAGE
+    return sort, direction, per_page
+
+
+def _sort_label(sort: str, direction: str) -> str:
+    if sort == "time":
+        return "Newest First" if direction == "desc" else "Oldest First"
+    word = "IP" if sort == "ip" else "Username"
+    return f"{word} A-Z" if direction == "asc" else f"{word} Z-A"
+
+
+def _paging_params(
     values: dict[str, str],
     *,
-    credentials_only: bool,
-    page: int,
-    pages: int,
-) -> tuple[str | None, str | None, str]:
-    """Build the previous/next page links and the filtered CSV export URL."""
+    sort: str,
+    direction: str,
+    per_page: int,
+) -> dict[str, str]:
+    """Filter and paging query parameters shared by links on a list page."""
     params: dict[str, str] = {}
     for key in ("ip", "username", "credential", "method"):
         if values.get(key):
@@ -994,16 +1021,75 @@ def _filter_links(
             params["after"] = values["after"]
         if values.get("before"):
             params["before"] = values["before"]
-    export_params = dict(params)
+    if sort != "time":
+        params["sort"] = sort
+    default_dir = "desc" if sort == "time" else "asc"
+    if direction != default_dir:
+        params["dir"] = direction
+    if per_page != EVENTS_PER_PAGE:
+        params["per_page"] = str(per_page)
+    return params
+
+
+def _sort_links(
+    path: str,
+    base_params: dict[str, str],
+    sort: str,
+    direction: str,
+) -> dict[str, str]:
+    """Header links that switch the sort column or flip its direction."""
+    links: dict[str, str] = {}
+    for key in EVENT_SORTS:
+        default_dir = "desc" if key == "time" else "asc"
+        new_dir = ("asc" if direction == "desc" else "desc") if key == sort else default_dir
+        params = {k: v for k, v in base_params.items() if k not in ("sort", "dir")}
+        if key != "time":
+            params["sort"] = key
+        if new_dir != default_dir:
+            params["dir"] = new_dir
+        links[key] = path + "?" + urlencode(params)
+    return links
+
+
+def _filter_links(
+    path: str,
+    values: dict[str, str],
+    *,
+    credentials_only: bool,
+    page: int,
+    pages: int,
+    sort: str,
+    direction: str,
+    per_page: int,
+    prev_cursor: str | None,
+    next_cursor: str | None,
+) -> tuple[str | None, str | None, str]:
+    """Build the previous/next page links and the filtered CSV export URL."""
+    params = _paging_params(values, sort=sort, direction=direction, per_page=per_page)
+    export_params: dict[str, str] = {}
+    for key in ("ip", "username", "credential", "method"):
+        if values.get(key):
+            export_params[key] = values[key]
+    rng = values.get("range", "any")
+    if rng in RANGE_HOURS:
+        export_params["range"] = rng
+    elif rng == "custom":
+        export_params["range"] = "custom"
+        if values.get("after"):
+            export_params["after"] = values["after"]
+        if values.get("before"):
+            export_params["before"] = values["before"]
     if credentials_only:
         export_params["credentials"] = "1"
     export_url = "/export.csv" + ("?" + urlencode(export_params) if export_params else "")
     prev_url = None
     next_url = None
-    if page > 1:
-        prev_url = path + "?" + urlencode({**params, "page": page - 1})
-    if page < pages:
-        next_url = path + "?" + urlencode({**params, "page": page + 1})
+    if page > 1 and prev_cursor:
+        prev_url = path + "?" + urlencode(
+            {**params, "page": page - 1, "cursor": prev_cursor, "back": "1"}
+        )
+    if page < pages and next_cursor:
+        next_url = path + "?" + urlencode({**params, "page": page + 1, "cursor": next_cursor})
     return prev_url, next_url, export_url
 
 
@@ -1045,6 +1131,11 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
     activity_filters["range"] = "any"
     activity_errors: list[str] = []
     activity_filtered = False
+    activity_sort = "time"
+    activity_dir = "desc"
+    activity_per_page = EVENTS_PER_PAGE
+    activity_sort_hint = "Newest First"
+    activity_sort_links: dict[str, str] = {}
     credentials: list[dict[str, Any]] = []
     cred_total = 0
     cred_page = 1
@@ -1056,6 +1147,14 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
     cred_filters["range"] = "any"
     cred_errors: list[str] = []
     cred_filtered = False
+    cred_summary: dict[str, list[dict[str, Any]]] = {
+        "usernames": [], "passwords": [], "pairs": []
+    }
+    cred_sort = "time"
+    cred_dir = "desc"
+    cred_per_page = EVENTS_PER_PAGE
+    cred_sort_hint = "Newest First"
+    cred_sort_links: dict[str, str] = {}
     ip_detail: dict[str, Any] | None = None
     if page == "ip":
         ip_address = ip_address or ""
@@ -1067,12 +1166,25 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         except ValueError:
             requested = 1
         current = min(max(1, requested), pages)
+        cursor_id = db.decode_id_cursor(request.query_params.get("cursor", ""))
+        backward = bool(request.query_params.get("back")) and cursor_id is not None
+        if cursor_id is None:
+            current = 1
         rows, _ = db.get_ip_events(
             ip_address,
             limit=EVENTS_PER_PAGE,
-            offset=(current - 1) * EVENTS_PER_PAGE,
+            cursor_id=cursor_id,
+            backward=backward,
         )
         ip_path = quote(ip_address, safe="")
+        prev_cursor = (
+            db.encode_id_cursor(rows[0]["id"]) if rows and current > 1 else None
+        )
+        next_cursor = (
+            db.encode_id_cursor(rows[-1]["id"])
+            if rows and len(rows) == EVENTS_PER_PAGE and current < pages
+            else None
+        )
         manually_blocked = db.is_manual_block(ip_address)
         can_block = address.version == 4 and address.is_global
         ip_detail = {
@@ -1083,8 +1195,16 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             "events": rows,
             "page": current,
             "pages": pages,
-            "prev": f"/ip/{ip_path}?page={current - 1}" if current > 1 else None,
-            "next": f"/ip/{ip_path}?page={current + 1}" if current < pages else None,
+            "prev": (
+                f"/ip/{ip_path}?page={current - 1}&cursor={prev_cursor}&back=1"
+                if prev_cursor
+                else None
+            ),
+            "next": (
+                f"/ip/{ip_path}?page={current + 1}&cursor={next_cursor}"
+                if next_cursor
+                else None
+            ),
             "credentials": db.get_ip_credentials(ip_address),
             "banners": db.get_ip_banners(ip_address),
             "manually_blocked": manually_blocked,
@@ -1093,21 +1213,41 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         }
     elif page in ("activity", "credentials"):
         credentials_only = page == "credentials"
+        sort, direction, per_page = _read_paging(request)
         filters, values, errors = _event_filters(
             request, credentials_only=credentials_only
         )
         total = db.count_events(filters, credentials_only=credentials_only)
-        pages = max(1, (total + EVENTS_PER_PAGE - 1) // EVENTS_PER_PAGE)
+        pages = max(1, (total + per_page - 1) // per_page)
         try:
             requested = int(request.query_params.get("page", "1"))
         except ValueError:
             requested = 1
         current = min(max(1, requested), pages)
+        decoded = db.decode_event_cursor(
+            request.query_params.get("cursor", ""), sort, direction
+        )
+        backward = bool(request.query_params.get("back")) and decoded is not None
+        if decoded is None:
+            current = 1
         rows, _ = db.query_events(
             filters,
-            limit=EVENTS_PER_PAGE,
-            offset=(current - 1) * EVENTS_PER_PAGE,
+            limit=per_page,
             credentials_only=credentials_only,
+            sort=sort,
+            direction=direction,
+            cursor=decoded,
+            backward=backward,
+        )
+        next_cursor = (
+            db.encode_event_cursor(sort, direction, rows[-1])
+            if rows and len(rows) == per_page and current < pages
+            else None
+        )
+        prev_cursor = (
+            db.encode_event_cursor(sort, direction, rows[0])
+            if rows and current > 1
+            else None
         )
         prev_url, next_url, export_url = _filter_links(
             "/" + page,
@@ -1115,7 +1255,17 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             credentials_only=credentials_only,
             page=current,
             pages=pages,
+            sort=sort,
+            direction=direction,
+            per_page=per_page,
+            prev_cursor=prev_cursor,
+            next_cursor=next_cursor,
         )
+        base_params = _paging_params(
+            values, sort=sort, direction=direction, per_page=per_page
+        )
+        sort_links = _sort_links("/" + page, base_params, sort, direction)
+        sort_hint = _sort_label(sort, direction)
         if credentials_only:
             credentials = rows
             cred_total = total
@@ -1127,6 +1277,12 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             cred_filters = values
             cred_errors = errors
             cred_filtered = bool(filters)
+            cred_summary = db.get_credential_summary()
+            cred_sort = sort
+            cred_dir = direction
+            cred_per_page = per_page
+            cred_sort_hint = sort_hint
+            cred_sort_links = sort_links
         else:
             activity = rows
             activity_total = total
@@ -1138,10 +1294,23 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             activity_filters = values
             activity_errors = errors
             activity_filtered = bool(filters)
-            activity_live = not errors and not any(
-                values.get(key)
-                for key in ("ip", "username", "credential", "method")
-            ) and values.get("range", "any") == "any" and current == 1
+            activity_sort = sort
+            activity_dir = direction
+            activity_per_page = per_page
+            activity_sort_hint = sort_hint
+            activity_sort_links = sort_links
+            activity_live = (
+                not errors
+                and not any(
+                    values.get(key)
+                    for key in ("ip", "username", "credential", "method")
+                )
+                and values.get("range", "any") == "any"
+                and current == 1
+                and sort == "time"
+                and direction == "desc"
+                and per_page == EVENTS_PER_PAGE
+            )
     html = templates.get_template("dashboard.html").render(
         page=page,
         stats=stats,
@@ -1157,7 +1326,13 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         activity_errors=activity_errors,
         activity_filtered=activity_filtered,
         activity_methods=EVENT_METHODS,
-        events_per_page=EVENTS_PER_PAGE,
+        activity_sort=activity_sort,
+        activity_dir=activity_dir,
+        activity_per_page=activity_per_page,
+        activity_sort_hint=activity_sort_hint,
+        activity_sort_links=activity_sort_links,
+        page_sizes=PAGE_SIZES,
+        events_per_page=activity_per_page,
         ip_detail=ip_detail,
         quote=quote,
         credentials=credentials,
@@ -1170,7 +1345,13 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         cred_filters=cred_filters,
         cred_errors=cred_errors,
         cred_filtered=cred_filtered,
+        cred_summary=cred_summary,
         cred_methods=CREDENTIAL_METHODS,
+        cred_sort=cred_sort,
+        cred_dir=cred_dir,
+        cred_per_page=cred_per_page,
+        cred_sort_hint=cred_sort_hint,
+        cred_sort_links=cred_sort_links,
         honeypot_port=config.HONEYPOT_PORT,
         csp_nonce=nonce,
         date_format=config.DATE_FORMAT,

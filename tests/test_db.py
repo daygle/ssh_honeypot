@@ -127,6 +127,96 @@ def test_top_ips_ranked_by_connections():
     assert top[0]["connections"] == 3
 
 
+def test_query_events_pages_with_row_id_cursors_instead_of_offsets():
+    ids = [
+        db.record_event("password", f"10.0.0.{i}", username=f"user{i}", detail=f"pw{i}")
+        for i in range(5)
+    ]
+
+    first, total = db.query_events(limit=2)
+    assert total == 5
+    assert [row["id"] for row in first] == [ids[4], ids[3]]
+
+    cursor = db.decode_event_cursor(
+        db.encode_event_cursor("time", "desc", first[-1]), "time", "desc"
+    )
+    second, _ = db.query_events(limit=2, cursor=cursor)
+    assert [row["id"] for row in second] == [ids[2], ids[1]]
+
+    prev = db.decode_event_cursor(
+        db.encode_event_cursor("time", "desc", second[0]), "time", "desc"
+    )
+    back, _ = db.query_events(limit=2, cursor=prev, backward=True)
+    assert [row["id"] for row in back] == [ids[4], ids[3]]
+
+    assert db.decode_event_cursor("not-a-cursor", "time", "desc") is None
+    wrong_sort = db.encode_event_cursor("time", "desc", first[0])
+    assert db.decode_event_cursor(wrong_sort, "ip", "asc") is None
+
+
+def test_query_events_sorts_by_ip_and_username_with_cursors():
+    db.record_event("password", "10.0.0.3", username="zed", detail="a")
+    db.record_event("password", "10.0.0.1", username="amy", detail="b")
+    db.record_event("password", "10.0.0.2", username=None, detail="c")
+
+    by_ip, _ = db.query_events(sort="ip", direction="asc")
+    assert [row["ip"] for row in by_ip] == ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+
+    by_user, _ = db.query_events(sort="username", direction="desc")
+    assert [row["username"] for row in by_user] == ["zed", "amy", None]
+
+    # A cursor on the last non-NULL username still reaches the NULL row.
+    first, _ = db.query_events(sort="username", direction="asc", limit=2)
+    assert [row["username"] for row in first] == [None, "amy"]
+    cursor = db.decode_event_cursor(
+        db.encode_event_cursor("username", "asc", first[-1]), "username", "asc"
+    )
+    second, _ = db.query_events(
+        sort="username", direction="asc", limit=2, cursor=cursor
+    )
+    assert [row["username"] for row in second] == ["zed"]
+
+
+def test_keyset_paging_indexes_exist_and_serve_ip_order():
+    db.init_db()
+    conn = db._connect()
+    names = {
+        row["name"]
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+    }
+    assert {"idx_events_ts_id", "idx_events_ip_id", "idx_events_event_id"} <= names
+
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM events WHERE ip = ? ORDER BY ip ASC, id ASC LIMIT 25",
+        ("10.0.0.1",),
+    ).fetchall()
+    assert any("idx_events_ip_id" in str(row["detail"]) for row in plan)
+
+
+def test_credential_summary_counts_top_usernames_passwords_and_pairs():
+    db.record_event("connect", "203.0.113.9")
+    db.record_event("password", "203.0.113.9", username="root", detail="123456")
+    db.record_event("password", "203.0.113.10", username="root", detail="123456")
+    db.record_event("password", "203.0.113.10", username="root", detail="toor")
+    db.record_event("pubkey", "203.0.113.11", username="admin", detail="ssh-ed25519 AAA")
+    db.record_event("password", "203.0.113.11", username="", detail="")
+
+    summary = db.get_credential_summary(limit=2)
+
+    assert summary["usernames"] == [
+        {"value": "root", "count": 3},
+        {"value": "admin", "count": 1},
+    ]
+    assert summary["passwords"] == [
+        {"value": "123456", "count": 2},
+        {"value": "ssh-ed25519 AAA", "count": 1},
+    ]
+    assert summary["pairs"] == [
+        {"username": "root", "detail": "123456", "count": 2},
+        {"username": "admin", "detail": "ssh-ed25519 AAA", "count": 1},
+    ]
+
+
 def test_empty_database_summary():
     summary = db.get_summary()
 
