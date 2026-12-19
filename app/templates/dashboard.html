@@ -1401,6 +1401,7 @@
         <label for="honeypot-banner-input">SSH banner</label>
         <input class="settings-control" id="honeypot-banner-input" type="text" maxlength="200" value="{{ honeypot_settings.banner }}">
       </div>
+      <p class="settings-help">Enter the banner without the <code>SSH-2.0-</code> prefix; the listener adds it.</p>
       <div class="settings-field settings-inline">
         <label for="blocklist-min-events-input">Auto-block threshold</label>
         <span class="settings-inline-controls">
@@ -2051,6 +2052,7 @@
         <td class="mono dimmed" data-label="Banner">${esc(e.client_version) || '-'}</td>
         ${CAN_DELETE ? `<td data-label="Actions"><button class="chip ev-del" data-id="${esc(e.id)}" type="button">Delete</button></td>` : ''}
       </tr>`).join('') : `<tr class="empty-row"><td colspan="${RECENT_COLSPAN}">No attempts recorded yet - the honeypot is listening.</td></tr>`;
+    updateBulkBar();
   }
 
   // Live refresh replaces the table on unfiltered page 1, so the count and the

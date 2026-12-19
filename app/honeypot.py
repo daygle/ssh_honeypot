@@ -261,8 +261,11 @@ async def restart() -> Any:
     return await start()
 
 
-async def stop(acceptor: Any) -> None:
+async def stop(acceptor: Any = None) -> None:
+    """Stop the listener. With no argument, stop the current acceptor."""
     global _acceptor
+    if acceptor is None:
+        acceptor = _acceptor
     _acceptor = None
     if acceptor is None:
         return

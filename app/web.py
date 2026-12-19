@@ -619,10 +619,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             db.setup_token_path(),
             config.SETUP_TOKEN_TTL_MINUTES,
         )
-    acceptor = None
     retention_task: asyncio.Task[None] | None = None
     try:
-        acceptor = await honeypot.start()
+        await honeypot.start()
     except OSError as exc:
         # Preview environments cannot bind privileged/decoy ports; the
         # dashboard still runs so the UI is inspectable.
@@ -636,7 +635,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             retention_task.cancel()
             with suppress(asyncio.CancelledError):
                 await retention_task
-        await honeypot.stop(acceptor)
+        # A settings save can restart the listener, so stop the current one
+        # instead of the acceptor captured at startup.
+        await honeypot.stop()
         await asyncio.to_thread(db.wait_for_pending)
 
 

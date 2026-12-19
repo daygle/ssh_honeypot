@@ -66,8 +66,9 @@ intentional:
   capped at its newest 500 rows on every write, and again by the background
   check, so the audit trail cannot fill the database even with event retention
   switched off.
-- `/healthz`, `/readyz` and `/metrics` are unauthenticated and expose aggregate
-  counts only, never event rows. Restrict them at the proxy if needed.
+- `/healthz`, `/readyz`, `/status.json` and `/metrics` are unauthenticated and
+  expose aggregate counts only, never event rows. Restrict them at the proxy if
+  needed.
 - First-run setup is open without a token only to loopback, private and
   link-local client addresses (resolved through `TRUSTED_PROXIES` when set), so
   the first visitor from the internet cannot claim the account; set
