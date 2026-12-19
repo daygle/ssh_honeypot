@@ -381,10 +381,10 @@ every write, and the hourly retention check repeats the cap, whatever
 grew some other way - a restored backup, or a database from an older version -
 and prints `{"keep": 500, "pruned": N}` so you can see what went.
 
-`cleanup` deletes event rows stored with the placeholder IP `unknown` and
-prints `{"removed": N}`. Startup migration 3 already removes those rows (after
-the usual pre-migration backup); run `cleanup` if a restored backup or an old
-database brought them back.
+`cleanup` deletes event rows whose IP is not a valid IPv4 or IPv6 address
+(`unknown`, empty strings, malformed text) and prints `{"removed": N}`. Startup
+migration 3 already removes those rows (after the usual pre-migration backup);
+run `cleanup` if a restored backup or an old database brought them back.
 
 `purge`, `prune`, `cleanup` and `restore` append their own row to `admin_actions` (actor
 `cli:<user>`), so a deletion made by cron is listed in the dashboard's Server

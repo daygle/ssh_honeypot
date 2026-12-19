@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import io
+import ipaddress
 import logging
 import os
 import secrets
@@ -89,14 +90,30 @@ def _schema_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _invalid_ip_values(conn: sqlite3.Connection) -> list[str]:
+    """Distinct stored `ip` values that are not valid IPv4 or IPv6 addresses."""
+    values = [row["ip"] for row in conn.execute("SELECT DISTINCT ip FROM events")]
+    invalid: list[str] = []
+    for value in values:
+        text = str(value).strip()
+        try:
+            ipaddress.ip_address(text.split("%", 1)[0])
+        except ValueError:
+            invalid.append(value)
+    return invalid
+
+
 def _schema_v3(conn: sqlite3.Connection) -> None:
-    """Drop event rows recorded with the placeholder IP ``unknown``.
+    """Drop event rows whose `ip` is not an IP address.
 
     Older honeypot builds stored connections without a usable peer address as
-    ``unknown``. Those rows are not addresses and must not reach IP lists; the
-    pre-migration backup keeps the original file if they are ever needed.
+    ``unknown``; older or imported data may hold other placeholders such as an
+    empty string or malformed text. Those rows are not addresses and must not
+    reach IP lists. Real IPv4 and IPv6 addresses are kept. The pre-migration
+    backup keeps the original file if removed rows are ever needed.
     """
-    conn.execute("DELETE FROM events WHERE ip = 'unknown'")
+    for value in _invalid_ip_values(conn):
+        conn.execute("DELETE FROM events WHERE ip = ?", (value,))
 
 
 # (version, description, apply) in ascending order. Versions are never reused,
@@ -957,15 +974,19 @@ def delete_all_events() -> int:
         return int(cur.rowcount)
 
 
-def delete_unknown_ip_events() -> int:
-    """Delete event rows recorded with the placeholder IP ``unknown``.
+def delete_invalid_ip_events() -> int:
+    """Delete event rows whose `ip` is not a valid IPv4 or IPv6 address.
 
-    Returns how many rows were removed. Used by the maintenance cleanup command
-    for databases that predate migration 3 or had rows re-imported afterwards.
+    Covers ``unknown`` and any other placeholder or malformed value. Returns how
+    many rows were removed. Used by the maintenance cleanup command for
+    databases that predate migration 3 or had rows re-imported afterwards.
     """
+    removed = 0
     with _connect() as conn:
-        cur = conn.execute("DELETE FROM events WHERE ip = 'unknown'")
-        return int(cur.rowcount)
+        for value in _invalid_ip_values(conn):
+            cur = conn.execute("DELETE FROM events WHERE ip = ?", (value,))
+            removed += int(cur.rowcount)
+    return removed
 
 
 def delete_events_older_than(hours: int) -> int:

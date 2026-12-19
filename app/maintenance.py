@@ -185,18 +185,18 @@ def _cmd_prune(args: argparse.Namespace) -> int:
 
 
 def _cmd_cleanup(args: argparse.Namespace) -> int:
-    """Delete event rows stored with the placeholder IP ``unknown``."""
+    """Delete event rows whose `ip` is not a valid IPv4 or IPv6 address."""
     if not args.yes:
         print(
-            "would delete events recorded with the placeholder IP 'unknown'; re-run with --yes",
+            "would delete events whose IP is not a valid address; re-run with --yes",
             file=sys.stderr,
         )
         return 2
     db.init_db()
-    removed = db.delete_unknown_ip_events()
+    removed = db.delete_invalid_ip_events()
     if removed:
         db.record_admin_action(
-            _cli_actor(), "cli_cleaned_events", f"unknown_ip_removed={removed}"
+            _cli_actor(), "cli_cleaned_events", f"invalid_ip_removed={removed}"
         )
     print(json.dumps({"removed": removed}))
     return 0
@@ -289,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     prune.set_defaults(handler=_cmd_prune)
 
     cleanup = sub.add_parser(
-        "cleanup", help="delete events recorded with the placeholder IP 'unknown'"
+        "cleanup", help="delete events whose IP is not a valid address"
     )
     cleanup.add_argument("--yes", action="store_true", help="confirm the deletion")
     cleanup.set_defaults(handler=_cmd_cleanup)
