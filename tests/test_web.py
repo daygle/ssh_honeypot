@@ -330,3 +330,12 @@ def test_credentials_pagination_keeps_filters(client):
     assert "pw0" in second
     assert "UNIQUEOTHER" not in second
     assert "credentials=1" in second
+
+
+def test_stats_api_reports_total_event_count(client):
+    _seed()
+
+    res = client.get("/api/stats")
+
+    assert res.status_code == 200
+    assert res.json()["events_total"] == 3

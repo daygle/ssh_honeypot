@@ -1112,6 +1112,7 @@ def dashboard_page(request: Request, page: str) -> Any:
         activity_errors=activity_errors,
         activity_filtered=activity_filtered,
         activity_methods=EVENT_METHODS,
+        events_per_page=EVENTS_PER_PAGE,
         credentials=credentials,
         cred_total=cred_total,
         cred_page=cred_page,

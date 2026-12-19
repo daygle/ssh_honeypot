@@ -836,3 +836,48 @@ def test_filter_form_fits_on_a_phone(dashboard):
         finally:
             context.close()
             browser.close()
+
+
+def test_live_refresh_updates_activity_pager_when_total_grows(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+
+            # The database holds fewer than 25 events, so the server renders no
+            # pager. Pretend the 26th event arrives by bumping events_total in
+            # the live stats response; refresh() must show the Older link.
+            def bump_stats(route):
+                resp = route.fetch()
+                data = resp.json()
+                data["events_total"] = 26
+                route.fulfill(response=resp, body=json.dumps(data))
+
+            page.route("**/api/stats", bump_stats)
+            page.goto(dashboard + "/activity", wait_until="load")
+            pager = page.locator("#activity-pager")
+            pager.locator('a:has-text("Older")').wait_for(timeout=5000)
+            assert pager.is_visible()
+            assert "Page 1 of 2" in pager.inner_text()
+            assert pager.locator('a:has-text("Older")').get_attribute("href") == "/activity?page=2"
+            hint = page.locator("#activity-hint").inner_text()
+            assert "26 events" in hint
+            assert "Live updates paused" not in hint
+
+            # When the total drops back to one page, the pager hides again.
+            def shrink_stats(route):
+                resp = route.fetch()
+                route.fulfill(response=resp, body=json.dumps({**resp.json(), "events_total": 3}))
+
+            page.unroute("**/api/stats", bump_stats)
+            page.route("**/api/stats", shrink_stats)
+            page.reload(wait_until="load")
+            page.wait_for_selector("#activity-pager", state="hidden")
+            assert "3 events" in page.locator("#activity-hint").inner_text()
+        finally:
+            context.close()
+            browser.close()

@@ -763,7 +763,7 @@
     <article class="panel" id="activity">
       <div class="panel-head">
         <h2>Recent Activity</h2>
-        <span class="hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · Newest First{% if not activity_live %} · Live updates paused{% endif %}</span>
+        <span class="hint" id="activity-hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · Newest First{% if not activity_live %} · Live updates paused{% endif %}</span>
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="{{ activity_export }}">Export CSV</a>
@@ -805,13 +805,11 @@
           </tbody>
         </table>
       </div>
-      {% if activity_pages > 1 %}
-      <div class="pager">
+      <div class="pager" id="activity-pager"{% if activity_pages <= 1 %} hidden{% endif %}>
         {% if activity_prev %}<a class="chip" href="{{ activity_prev }}">← Newer</a>{% endif %}
         <span>Page {{ activity_page }} of {{ activity_pages }}</span>
         {% if activity_next %}<a class="chip" href="{{ activity_next }}">Older →</a>{% endif %}
       </div>
-      {% endif %}
     </article>
   </section>
 {% elif page == 'credentials' %}
@@ -1092,6 +1090,7 @@
   let lastRetentionDays = DEFAULT_RETENTION_DAYS > 0 ? DEFAULT_RETENTION_DAYS : 30;
   const RECENT_COLSPAN = CAN_DELETE ? 8 : 7;
   const RECENT_LIVE = {{ activity_live | tojson }};
+  const RECENT_PER_PAGE = {{ events_per_page | tojson }};
   let activeDateFormat = DEFAULT_DATE_FORMAT;
   let activeTimezone = 'UTC';
   let activeRelativeFormat = DEFAULT_RELATIVE_FORMAT;
@@ -1585,6 +1584,25 @@
       </tr>`).join('') : `<tr class="empty-row"><td colspan="${RECENT_COLSPAN}">No attempts recorded yet - the honeypot is listening.</td></tr>`;
   }
 
+  // Live refresh replaces the table on unfiltered page 1, so the count and the
+  // pager have to follow it: when the 26th event arrives, the Older link must
+  // appear without a manual reload.
+  function renderActivityPager(total) {
+    if (!RECENT_LIVE) return;
+    const pager = $('#activity-pager');
+    const hint = $('#activity-hint');
+    if (!pager) return;
+    const pages = Math.max(1, Math.ceil(total / RECENT_PER_PAGE));
+    if (hint) hint.textContent = `${total} event${total === 1 ? '' : 's'} · Newest First`;
+    if (pages <= 1) {
+      pager.hidden = true;
+      pager.innerHTML = '';
+      return;
+    }
+    pager.hidden = false;
+    pager.innerHTML = `<span>Page 1 of ${pages}</span><a class="chip" href="/activity?page=2">Older →</a>`;
+  }
+
   function renderFeed(rows) {
     if (!$('#feed-list')) return;
     $('#feed-list').innerHTML = rows.length ? rows.map((r) => `
@@ -1610,6 +1628,7 @@
       currentRecent = s.recent;
       currentFeed = s.ips;
       renderRecent(currentRecent);
+      renderActivityPager(s.events_total ?? 0);
       renderFeed(currentFeed);
       $('#pill').classList.remove('stale');
       $('#pill-text').textContent = 'Live · Port ' + {{ honeypot_port | tojson }};

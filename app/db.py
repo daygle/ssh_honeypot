@@ -838,6 +838,7 @@ def get_summary(
             SUM(event = 'connect' AND ts >= :cutoff) AS connections_24h,
             SUM(event IN ('password', 'pubkey')) AS auth_total,
             SUM(event IN ('password', 'pubkey') AND ts >= :cutoff) AS auth_24h,
+            COUNT(*) AS events_total,
             COUNT(DISTINCT ip) AS unique_ips,
             COUNT(DISTINCT CASE WHEN ts >= :cutoff THEN ip END) AS unique_ips_24h,
             MAX(ts) AS last_seen
@@ -850,7 +851,8 @@ def get_summary(
     top_ips = _top_ip_rows(conn, top_limit)
     hourly = _hourly(conn, 24)
     counts = {k: totals[k] or 0 for k in
-              ("connections_total", "connections_24h", "auth_total", "auth_24h", "unique_ips", "unique_ips_24h")}
+              ("connections_total", "connections_24h", "auth_total", "auth_24h", "events_total",
+               "unique_ips", "unique_ips_24h")}
     return {
         "generated_at": now_iso(),
         **counts,
