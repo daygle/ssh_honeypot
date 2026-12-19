@@ -30,6 +30,9 @@
 
   body {
     margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
     background:
       radial-gradient(1100px 520px at 85% -10%, rgba(76, 194, 255, .10), transparent 62%),
       radial-gradient(900px 480px at 8% 112%, rgba(246, 185, 59, .07), transparent 60%),
@@ -55,6 +58,7 @@
   }
 
   main, header, footer { position: relative; z-index: 1; }
+  main { flex: 1 0 auto; }
 
   .wrap { width: min(1180px, 100% - 2.5rem); margin-inline: auto; }
 
@@ -435,6 +439,9 @@
   .page-head .eyebrow { margin-bottom: .8rem; }
   .page-head h1 { font-size: clamp(1.8rem, 3.4vw, 2.5rem); line-height: 1.1; letter-spacing: -.02em; margin: 0 0 .55rem; }
   .page-head .lede { color: var(--muted); margin: 0; max-width: 62ch; }
+  .cred { color: var(--amber); overflow-wrap: anywhere; }
+  .pager { display: flex; align-items: center; gap: .75rem; margin-top: 1rem; color: var(--muted); font-size: .8rem; }
+  .pager .chip { font-size: .74rem; }
   .settings-page .settings-group:first-child { padding-top: 0; }
   .settings-page .settings-group:last-child { padding-bottom: 0; }
 
@@ -473,6 +480,34 @@
     .panel-head .spacer { display: none; }
     .panel-head .head-actions { margin-left: 0; }
     .panel-head .chip { white-space: nowrap; }
+    /* Tables turn into one card per row so no column is hidden off-screen. */
+    .table-scroll { overflow-x: visible; }
+    .table-scroll table, .table-scroll thead, .table-scroll tbody,
+    .table-scroll tr, .table-scroll td { display: block; width: 100%; }
+    .table-scroll table { min-width: 0; }
+    .table-scroll thead { display: none; }
+    .table-scroll tbody tr {
+      padding: .55rem .75rem;
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .table-scroll tbody tr:last-child { border-bottom: 0; }
+    .table-scroll tbody td {
+      display: flex; align-items: baseline; gap: .6rem;
+      padding: .12rem 0; border-bottom: 0;
+      font-size: .8rem;
+      overflow-wrap: anywhere;
+    }
+    .table-scroll tbody td::before {
+      content: attr(data-label); flex: 0 0 4.7rem;
+      color: var(--dim); font-family: var(--sans);
+      font-size: .58rem; letter-spacing: .07em; text-transform: uppercase;
+    }
+    .table-scroll tbody tr.empty-row td { display: block; padding: 1.5rem .5rem; }
+    .table-scroll tbody tr.empty-row td::before { content: none; }
+    .table-scroll tbody .ev-del { margin-left: 0; }
+    .feed li { flex-wrap: wrap; gap: .25rem .75rem; padding: .6rem .85rem; }
+    .feed .ip { min-width: 0; flex: 1 1 auto; }
+    .feed .meta { flex-basis: 100%; margin-left: 0; text-align: left; }
   }
 </style>
 </head>
@@ -493,6 +528,7 @@
     <nav class="topnav">
       <a href="/"{% if page == 'overview' %} aria-current="page"{% endif %}>Overview</a>
       <a href="/activity"{% if page == 'activity' %} aria-current="page"{% endif %}>Activity</a>
+      <a href="/credentials"{% if page == 'credentials' %} aria-current="page"{% endif %}>Credentials</a>
       <a href="/feed"{% if page == 'feed' %} aria-current="page"{% endif %}>SSH Blocklist Feed</a>
       <a href="/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>Settings</a>
       {% if retention.admin_enabled %}
@@ -669,14 +705,14 @@
           <tbody id="recent-body">
             {% for e in stats.recent %}
             <tr>
-              <td class="mono muted">{{ e.ts.replace('T', ' ').replace('Z', '') }}</td>
-              <td class="mono">{{ e.ip }}</td>
-              <td class="mono dimmed">{{ e.ip_port if e.ip_port is not none else '-' }}</td>
-              <td><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
-              <td class="mono muted">{{ e.username or '-' }}</td>
-              <td class="mono muted">{{ e.detail or '-' }}</td>
-              <td class="mono dimmed">{{ e.client_version or '-' }}</td>
-              {% if retention.admin_enabled %}<td class="mono dimmed">
+              <td class="mono muted" data-label="Time">{{ e.ts.replace('T', ' ').replace('Z', '') }}</td>
+              <td class="mono" data-label="IP">{{ e.ip }}</td>
+              <td class="mono dimmed" data-label="Port">{{ e.ip_port if e.ip_port is not none else '-' }}</td>
+              <td data-label="Event"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
+              <td class="mono muted" data-label="Username">{{ e.username or '-' }}</td>
+              <td class="mono muted" data-label="Credential">{{ e.detail or '-' }}</td>
+              <td class="mono dimmed" data-label="Banner">{{ e.client_version or '-' }}</td>
+              {% if retention.admin_enabled %}<td class="mono dimmed" data-label="Actions">
                 <button class="chip ev-del" data-id="{{ e.id }}" type="button" aria-label="Delete event {{ e.id }}">Delete</button>
               </td>{% endif %}
             </tr>
@@ -686,6 +722,59 @@
           </tbody>
         </table>
       </div>
+    </article>
+  </section>
+{% elif page == 'credentials' %}
+  <section class="wrap page-section">
+    <div class="page-head">
+      <span class="eyebrow">Credentials</span>
+      <h1>Credential Attempts</h1>
+      <p class="lede">Every username and password, or username and public key, that a client tried. Newest first.</p>
+    </div>
+    <article class="panel" id="credentials">
+      <div class="panel-head">
+        <h2>Captured Credentials</h2>
+        <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }} recorded</span>
+        <span class="spacer"></span>
+        <div class="head-actions">
+          <a class="chip" href="/export.csv">Export CSV</a>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Source IP</th>
+              <th>Method</th>
+              <th>Username</th>
+              <th>Password / Key</th>
+              <th>Client Banner</th>
+            </tr>
+          </thead>
+          <tbody id="credential-body">
+            {% for e in credentials %}
+            <tr>
+              <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
+              <td class="mono" data-label="IP">{{ e.ip }}</td>
+              <td data-label="Method"><span class="badge ev-{{ e.event }}">{{ e.event | title }}</span></td>
+              <td class="mono" data-label="Username">{{ e.username or '-' }}</td>
+              <td class="mono cred" data-label="Password">{{ e.detail or '-' }}</td>
+              <td class="mono dimmed" data-label="Banner">{{ e.client_version or '-' }}</td>
+            </tr>
+            {% else %}
+            <tr class="empty-row"><td colspan="6">No credential attempts recorded yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if cred_pages > 1 %}
+      <div class="pager">
+        {% if cred_page > 1 %}<a class="chip" href="/credentials?page={{ cred_page - 1 }}">← Newer</a>{% endif %}
+        <span>Page {{ cred_page }} of {{ cred_pages }}</span>
+        {% if cred_page < cred_pages %}<a class="chip" href="/credentials?page={{ cred_page + 1 }}">Older →</a>{% endif %}
+      </div>
+      {% endif %}
     </article>
   </section>
 {% elif page == 'feed' %}
@@ -722,7 +811,7 @@
 {% elif page == 'settings' %}
   <section class="wrap page-section">
     <div class="page-head">
-      <span class="eyebrow">Dashboard</span>
+      <span class="eyebrow">Preferences</span>
       <h1>Settings</h1>
       <p class="lede">Appearance, retention, server facts and session controls.</p>
     </div>
@@ -992,7 +1081,7 @@
     renderFeed(currentFeed);
     // The admin audit list is rendered server-side with DATE_FORMAT and has no
     // JSON feed to redraw, so its stamps are re-formatted in place.
-    document.querySelectorAll('#admin-actions [data-ts]').forEach((el) => {
+    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts]').forEach((el) => {
       el.textContent = fmtTs(el.dataset.ts);
     });
   }
@@ -1385,14 +1474,14 @@
     if (!$('#recent-body')) return;
     $('#recent-body').innerHTML = rows.length ? rows.map((e) => `
       <tr>
-        <td class="mono muted">${esc(fmtTs(e.ts))}</td>
-        <td class="mono">${esc(e.ip)}</td>
-        <td class="mono dimmed">${e.ip_port ?? '-'}</td>
-        <td><span class="badge ev-${esc(e.event)}">${esc(titleCase(e.event))}</span></td>
-        <td class="mono muted">${esc(e.username) || '-'}</td>
-        <td class="mono muted">${esc(e.detail) || '-'}</td>
-        <td class="mono dimmed">${esc(e.client_version) || '-'}</td>
-        ${CAN_DELETE ? `<td><button class="chip ev-del" data-id="${esc(e.id)}" type="button">Delete</button></td>` : ''}
+        <td class="mono muted" data-label="Time">${esc(fmtTs(e.ts))}</td>
+        <td class="mono" data-label="IP">${esc(e.ip)}</td>
+        <td class="mono dimmed" data-label="Port">${e.ip_port ?? '-'}</td>
+        <td data-label="Event"><span class="badge ev-${esc(e.event)}">${esc(titleCase(e.event))}</span></td>
+        <td class="mono muted" data-label="Username">${esc(e.username) || '-'}</td>
+        <td class="mono muted" data-label="Credential">${esc(e.detail) || '-'}</td>
+        <td class="mono dimmed" data-label="Banner">${esc(e.client_version) || '-'}</td>
+        ${CAN_DELETE ? `<td data-label="Actions"><button class="chip ev-del" data-id="${esc(e.id)}" type="button">Delete</button></td>` : ''}
       </tr>`).join('') : `<tr class="empty-row"><td colspan="${RECENT_COLSPAN}">No attempts recorded yet - the honeypot is listening.</td></tr>`;
   }
 

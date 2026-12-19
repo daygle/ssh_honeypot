@@ -866,6 +866,29 @@ def get_summary(
     }
 
 
+def get_credential_rows(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
+    """Password and public-key attempts, newest first, with username and secret."""
+    rows = _connect().execute(
+        """
+        SELECT id, ts, ip, ip_port, event, username, detail, client_version
+        FROM events
+        WHERE event IN ('password', 'pubkey')
+        ORDER BY id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (max(1, limit), max(0, offset)),
+    )
+    return [dict(row) for row in rows]
+
+
+def count_credential_attempts() -> int:
+    """Total number of password and public-key attempts on record."""
+    row = _connect().execute(
+        "SELECT COUNT(*) AS c FROM events WHERE event IN ('password', 'pubkey')"
+    ).fetchone()
+    return int(row["c"]) if row else 0
+
+
 def blocklist_text() -> str:
     """Unique source IPs, one per line, most recently seen first."""
     rows = _connect().execute("SELECT ip FROM events GROUP BY ip ORDER BY MAX(ts) DESC").fetchall()

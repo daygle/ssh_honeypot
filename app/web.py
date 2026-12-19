@@ -900,7 +900,8 @@ def logout(request: Request) -> Response:
     return response
 
 
-DASHBOARD_PAGES = frozenset({"overview", "activity", "feed", "settings"})
+DASHBOARD_PAGES = frozenset({"overview", "activity", "credentials", "feed", "settings"})
+CREDENTIALS_PER_PAGE = 25
 
 
 def dashboard_page(request: Request, page: str) -> Any:
@@ -919,9 +920,29 @@ def dashboard_page(request: Request, page: str) -> Any:
         "older_than": db.count_events_older_than_days(days),
         "admin_enabled": admin,
     }
+    credentials: list[dict[str, Any]] = []
+    cred_total = 0
+    cred_page = 1
+    cred_pages = 1
+    if page == "credentials":
+        cred_total = db.count_credential_attempts()
+        cred_pages = max(1, (cred_total + CREDENTIALS_PER_PAGE - 1) // CREDENTIALS_PER_PAGE)
+        try:
+            requested = int(request.query_params.get("page", "1"))
+        except ValueError:
+            requested = 1
+        cred_page = min(max(1, requested), cred_pages)
+        credentials = db.get_credential_rows(
+            limit=CREDENTIALS_PER_PAGE,
+            offset=(cred_page - 1) * CREDENTIALS_PER_PAGE,
+        )
     html = templates.get_template("dashboard.html").render(
         page=page,
         stats=stats,
+        credentials=credentials,
+        cred_total=cred_total,
+        cred_page=cred_page,
+        cred_pages=cred_pages,
         honeypot_port=config.HONEYPOT_PORT,
         csp_nonce=nonce,
         date_format=config.DATE_FORMAT,
@@ -945,6 +966,11 @@ def dashboard(request: Request) -> Any:
 @app.get("/activity", response_class=HTMLResponse)
 def activity_page(request: Request) -> Any:
     return dashboard_page(request, "activity")
+
+
+@app.get("/credentials", response_class=HTMLResponse)
+def credentials_page(request: Request) -> Any:
+    return dashboard_page(request, "credentials")
 
 
 @app.get("/feed", response_class=HTMLResponse)
