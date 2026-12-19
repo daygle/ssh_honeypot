@@ -7,7 +7,7 @@ os.environ.setdefault("HONEYPOT_PORT", "0")
 # Background retention runs on startup and can race with test fixtures that seed
 # old events and then change the retention window. Tests call the retention
 # helper directly when they need it.
-os.environ.setdefault("RETENTION_AUTO_PURGE", "0")
+os.environ["RETENTION_AUTO_PURGE"] = "0"
 
 import pytest
 
