@@ -128,6 +128,44 @@ def test_version_1_database_gains_the_admin_tables_through_migration_2(tmp_path,
         assert db.admin_session_username("a" * 64) == "admin"
 
 
+def test_migration_3_removes_unknown_ip_events(tmp_path, monkeypatch):
+    path = tmp_path / "release-2.db"
+    raw = sqlite3.connect(path)
+    try:
+        db._schema_v1(raw)
+        db._schema_v2(raw)
+        raw.execute("PRAGMA user_version = 2")
+        raw.executemany(
+            "INSERT INTO events (ts, ip, event) VALUES (?, ?, ?)",
+            [
+                ("2020-01-01T00:00:00Z", "unknown", "connect"),
+                ("2020-01-01T00:00:01Z", "unknown", "password"),
+                ("2020-01-01T00:00:02Z", "", "connect"),
+                ("2020-01-01T00:00:03Z", "not-an-ip", "connect"),
+                ("2020-01-01T00:00:04Z", "   ", "connect"),
+                ("2020-01-01T00:00:05Z", "8.8.8.8", "connect"),
+                ("2020-01-01T00:00:06Z", "2001:db8::1", "connect"),
+            ],
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with _database(path, tmp_path, monkeypatch):
+        db.init_db()
+
+        assert db.schema_version() == db.SCHEMA_VERSION
+        assert sorted(row["ip"] for row in db.get_ip_rows()) == ["2001:db8::1", "8.8.8.8"]
+        # The pre-migration backup keeps the rows that were removed.
+        snapshots = sorted((tmp_path / "backups").glob("honeypot-pre-v2-*.db"))
+        assert len(snapshots) == 1
+        snapshot = sqlite3.connect(snapshots[0])
+        try:
+            assert snapshot.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 7
+        finally:
+            snapshot.close()
+
+
 def test_upgrade_snapshots_the_database_before_migrating(tmp_path, monkeypatch):
     """Going back across a migration is a restore, so the file is copied first."""
     path = tmp_path / "release-1.db"

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import io
+import ipaddress
 import logging
 import os
 import secrets
@@ -32,7 +33,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -89,11 +90,38 @@ def _schema_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _invalid_ip_values(conn: sqlite3.Connection) -> list[str]:
+    """Distinct stored `ip` values that are not valid IPv4 or IPv6 addresses."""
+    values = [row["ip"] for row in conn.execute("SELECT DISTINCT ip FROM events")]
+    invalid: list[str] = []
+    for value in values:
+        text = str(value).strip()
+        try:
+            ipaddress.ip_address(text.split("%", 1)[0])
+        except ValueError:
+            invalid.append(value)
+    return invalid
+
+
+def _schema_v3(conn: sqlite3.Connection) -> None:
+    """Drop event rows whose `ip` is not an IP address.
+
+    Older honeypot builds stored connections without a usable peer address as
+    ``unknown``; older or imported data may hold other placeholders such as an
+    empty string or malformed text. Those rows are not addresses and must not
+    reach IP lists. Real IPv4 and IPv6 addresses are kept. The pre-migration
+    backup keeps the original file if removed rows are ever needed.
+    """
+    for value in _invalid_ip_values(conn):
+        conn.execute("DELETE FROM events WHERE ip = ?", (value,))
+
+
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "baseline events and settings schema", _schema_v1),
     (2, "dashboard sessions and admin audit log", _schema_v2),
+    (3, "remove events recorded with the unknown placeholder IP", _schema_v3),
 )
 
 
@@ -944,6 +972,21 @@ def delete_all_events() -> int:
     with _connect() as conn:
         cur = conn.execute("DELETE FROM events")
         return int(cur.rowcount)
+
+
+def delete_invalid_ip_events() -> int:
+    """Delete event rows whose `ip` is not a valid IPv4 or IPv6 address.
+
+    Covers ``unknown`` and any other placeholder or malformed value. Returns how
+    many rows were removed. Used by the maintenance cleanup command for
+    databases that predate migration 3 or had rows re-imported afterwards.
+    """
+    removed = 0
+    with _connect() as conn:
+        for value in _invalid_ip_values(conn):
+            cur = conn.execute("DELETE FROM events WHERE ip = ?", (value,))
+            removed += int(cur.rowcount)
+    return removed
 
 
 def delete_events_older_than(hours: int) -> int:

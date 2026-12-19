@@ -369,6 +369,7 @@ python -m app.maintenance backup --keep 7
 python -m app.maintenance vacuum
 python -m app.maintenance purge --days 30 --yes
 python -m app.maintenance prune
+python -m app.maintenance cleanup --yes
 python -m app.maintenance restore --input /data/backups/honeypot.db --yes
 python -m app.maintenance blocklist --min-events 5 --window-hours 24
 ```
@@ -380,7 +381,12 @@ every write, and the hourly retention check repeats the cap, whatever
 grew some other way - a restored backup, or a database from an older version -
 and prints `{"keep": 500, "pruned": N}` so you can see what went.
 
-`purge`, `prune` and `restore` append their own row to `admin_actions` (actor
+`cleanup` deletes event rows whose IP is not a valid IPv4 or IPv6 address
+(`unknown`, empty strings, malformed text) and prints `{"removed": N}`. Startup
+migration 3 already removes those rows (after the usual pre-migration backup);
+run `cleanup` if a restored backup or an old database brought them back.
+
+`purge`, `prune`, `cleanup` and `restore` append their own row to `admin_actions` (actor
 `cli:<user>`), so a deletion made by cron is listed in the dashboard's Server
 group like one made from the drawer. `backup` does not - it destroys nothing.
 

@@ -509,6 +509,26 @@ def test_maintenance_purge_audits_the_deletion_it_made(capsys):
     assert newest["detail"] == "older_than_days=1 removed=1"
 
 
+def test_maintenance_cleanup_removes_non_ip_events(capsys):
+    db.record_event("connect", "unknown")
+    db.record_event("connect", "")
+    db.record_event("connect", "not-an-ip")
+    db.record_event("connect", "8.8.8.8")
+    db.record_event("connect", "2001:db8::1")
+
+    assert maintenance.main(["cleanup"]) == 2
+    assert "re-run with --yes" in capsys.readouterr().err
+    assert len(db.get_ip_rows()) == 5
+
+    assert maintenance.main(["cleanup", "--yes"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"removed": 3}
+    assert sorted(row["ip"] for row in db.get_ip_rows()) == ["2001:db8::1", "8.8.8.8"]
+    newest = db.recent_admin_actions(1)[0]
+    assert newest["action"] == "cli_cleaned_events"
+    assert newest["detail"] == "invalid_ip_removed=3"
+    assert newest["actor"].startswith("cli:")
+
+
 def test_maintenance_restore_audits_the_swap(tmp_path, capsys):
     """The restored file carries its own log, so the record goes in afterwards."""
     db.record_event("connect", "203.0.113.9")
