@@ -221,3 +221,112 @@ def test_credentials_page_paginates_all_attempts(client):
 def test_api_docs_disabled(client):
     assert client.get("/docs").status_code == 404
     assert client.get("/openapi.json").status_code == 404
+
+
+def test_activity_filters_by_ip_username_credential_and_method(client):
+    _seed()
+    db.record_event("pubkey", "198.51.100.7", 40001, username="admin", detail="ssh-ed25519 AAAA")
+
+    html = client.get(
+        "/activity",
+        params={"ip": "203.0.113", "username": "roo", "credential": "123", "method": "password"},
+    ).text
+    assert "203.0.113.9" in html
+    assert "123456" in html
+    assert "198.51.100.7" not in html
+    assert "1 event matched" in html
+    assert "Live updates paused" in html
+
+    connects = client.get("/activity", params={"method": "connect"}).text
+    assert "libssh2" in connects
+    assert "123456" not in connects
+
+    # Wildcard characters in a filter are matched literally.
+    wild = client.get("/activity", params={"username": "%"}).text
+    assert "No events match these filters." in wild
+
+
+def test_credentials_page_filters_password_and_key_attempts(client):
+    _seed()
+    db.record_event("pubkey", "198.51.100.7", 40001, username="admin", detail="ssh-ed25519 AAAA")
+    db.record_event("password", "198.51.100.7", 40002, username="admin", detail="secret")
+
+    keys = client.get("/credentials", params={"method": "pubkey"}).text
+    assert "ssh-ed25519 AAAA" in keys
+    assert "123456" not in keys
+    assert "secret" not in keys
+
+    by_cred = client.get("/credentials", params={"credential": "secr"}).text
+    assert "secret" in by_cred
+    assert "123456" not in by_cred
+    assert "1 attempt matched" in by_cred
+
+    bad = client.get("/credentials", params={"method": "connect"})
+    assert bad.status_code == 200
+    assert "Unknown method filter." in bad.text
+    assert "123456" in bad.text
+
+
+def test_filtered_csv_export(client):
+    _seed()
+    db.record_event("pubkey", "198.51.100.7", 40001, username="admin", detail="ssh-ed25519 AAAA")
+
+    res = client.get("/export.csv", params={"ip": "203.0.113.9", "method": "password"})
+    assert res.status_code == 200
+    lines = res.text.strip().splitlines()
+    assert len(lines) == 2
+    assert "123456" in lines[1]
+    assert "198.51.100.7" not in res.text
+    assert "connect" not in lines[1]
+
+    creds = client.get("/export.csv", params={"credentials": "1", "username": "admin"})
+    lines = creds.text.strip().splitlines()
+    assert len(lines) == 2
+    assert "ssh-ed25519 AAAA" in lines[1]
+    assert "connect" not in creds.text
+
+
+def test_activity_time_range_filters(client):
+    _seed()
+    old_id = db.record_event("password", "192.0.2.55", 50000, username="old", detail="hunter2")
+    with db._connect() as conn:
+        conn.execute("UPDATE events SET ts = '2020-01-01T00:00:00Z' WHERE id = ?", (old_id,))
+
+    last_day = client.get("/activity", params={"range": "24h"}).text
+    assert "203.0.113.9" in last_day
+    assert "192.0.2.55" not in last_day
+
+    custom = client.get(
+        "/activity",
+        params={"range": "custom", "after": "2020-01-01T00:00", "before": "2020-01-02T00:00"},
+    ).text
+    assert "192.0.2.55" in custom
+    assert "203.0.113.9" not in custom
+
+    inverted = client.get(
+        "/activity",
+        params={"range": "custom", "after": "2026-01-02T00:00", "before": "2026-01-01T00:00"},
+    )
+    assert inverted.status_code == 200
+    assert "The start time must be before the end time." in inverted.text
+
+    invalid = client.get("/activity", params={"range": "custom", "after": "not-a-date"})
+    assert invalid.status_code == 200
+    assert "The start time is not a valid date and time." in invalid.text
+
+
+def test_credentials_pagination_keeps_filters(client):
+    for i in range(26):
+        db.record_event("password", "10.0.0.1", 40000 + i, username="root", detail=f"pw{i}")
+    db.record_event("password", "10.0.0.2", 41000, username="root", detail="UNIQUEOTHER")
+
+    first = client.get("/credentials", params={"ip": "10.0.0.1"}).text
+    assert "Page 1 of 2" in first
+    assert "ip=10.0.0.1&amp;page=2" in first
+    assert "UNIQUEOTHER" not in first
+
+    second = client.get("/credentials", params={"ip": "10.0.0.1", "page": 2}).text
+    assert "Page 2 of 2" in second
+    assert "pw0" in second
+    assert "UNIQUEOTHER" not in second
+    assert "credentials=1" in second

@@ -930,6 +930,81 @@ def blocklist_rows(
     return [dict(row) for row in rows]
 
 
+def _like_pattern(value: str) -> str:
+    """Case-insensitive substring pattern with LIKE wildcards escaped."""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _event_where(
+    filters: dict[str, str] | None,
+    credentials_only: bool = False,
+) -> tuple[str, list[Any]]:
+    """Build a parameterised WHERE clause for event filters.
+
+    Recognised keys: ip, username, credential, method, after, before. Text
+    fields match any substring; after/before are inclusive ISO-UTC bounds.
+    """
+    filters = filters or {}
+    clauses: list[str] = []
+    params: list[Any] = []
+    if credentials_only:
+        clauses.append("event IN ('password', 'pubkey')")
+    method = (filters.get("method") or "").strip()
+    if method:
+        clauses.append("event = ?")
+        params.append(method)
+    for column in ("ip", "username", "credential"):
+        value = (filters.get(column) or "").strip()
+        if not value:
+            continue
+        target = "detail" if column == "credential" else column
+        clauses.append(f"{target} LIKE ? ESCAPE '\\'")
+        params.append(_like_pattern(value))
+    after = (filters.get("after") or "").strip()
+    if after:
+        clauses.append("ts >= ?")
+        params.append(after)
+    before = (filters.get("before") or "").strip()
+    if before:
+        clauses.append("ts <= ?")
+        params.append(before)
+    if not clauses:
+        return "", params
+    return " WHERE " + " AND ".join(clauses), params
+
+
+def count_events(
+    filters: dict[str, str] | None = None,
+    credentials_only: bool = False,
+) -> int:
+    """Count events matching the filters."""
+    where, params = _event_where(filters, credentials_only=credentials_only)
+    sql = f"SELECT COUNT(*) AS c FROM events{where}"  # nosec B608  # noqa: S608
+    row = _connect().execute(sql, params).fetchone()
+    return int(row["c"]) if row else 0
+
+
+def query_events(
+    filters: dict[str, str] | None = None,
+    limit: int = 25,
+    offset: int = 0,
+    credentials_only: bool = False,
+) -> tuple[list[dict[str, Any]], int]:
+    """Filtered events, newest first, plus the total matched count."""
+    where, params = _event_where(filters, credentials_only=credentials_only)
+    conn = _connect()
+    count_sql = f"SELECT COUNT(*) AS c FROM events{where}"  # nosec B608  # noqa: S608
+    total_row = conn.execute(count_sql, params).fetchone()
+    total = int(total_row["c"]) if total_row else 0
+    select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events{where} ORDER BY id DESC LIMIT ? OFFSET ?"  # nosec B608  # noqa: S608
+    rows = conn.execute(
+        select_sql,
+        [*params, max(1, limit), max(0, offset)],
+    ).fetchall()
+    return [dict(row) for row in rows], total
+
+
 def _csv_safe(value: Any) -> Any:
     """Neutralise spreadsheet formula injection in attacker-supplied text."""
     if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
@@ -937,20 +1012,24 @@ def _csv_safe(value: Any) -> Any:
     return value
 
 
-def iter_events_csv(batch_size: int = 1000) -> Iterator[str]:
-    """Yield the full event log as CSV, one chunk per batch of rows.
+def iter_events_csv(
+    batch_size: int = 1000,
+    filters: dict[str, str] | None = None,
+    credentials_only: bool = False,
+) -> Iterator[str]:
+    """Yield the event log (or filtered rows) as CSV, one chunk per batch.
 
     Uses a dedicated connection because a streaming response may resume the
     generator on a different worker thread each time.
     """
+    where, params = _event_where(filters, credentials_only=credentials_only)
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(CSV_HEADER)
     conn = _open()
     try:
-        cur = conn.execute(
-            "SELECT ts, ip, ip_port, event, username, detail, client_version FROM events ORDER BY id ASC"
-        )
+        csv_sql = f"SELECT ts, ip, ip_port, event, username, detail, client_version FROM events{where} ORDER BY id ASC"  # nosec B608  # noqa: S608
+        cur = conn.execute(csv_sql, params)
         while True:
             rows = cur.fetchmany(batch_size)
             if not rows:
