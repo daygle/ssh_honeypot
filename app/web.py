@@ -900,8 +900,11 @@ def logout(request: Request) -> Response:
     return response
 
 
-@app.get("/", response_class=HTMLResponse)
-def dashboard(request: Request) -> Any:
+DASHBOARD_PAGES = frozenset({"overview", "activity", "feed", "settings"})
+
+
+def dashboard_page(request: Request, page: str) -> Any:
+    """Render one of the dashboard's dedicated pages behind the same guards."""
     if setup_required():
         return setup_response()
     if page_requires_auth(request):
@@ -917,6 +920,7 @@ def dashboard(request: Request) -> Any:
         "admin_enabled": admin,
     }
     html = templates.get_template("dashboard.html").render(
+        page=page,
         stats=stats,
         honeypot_port=config.HONEYPOT_PORT,
         csp_nonce=nonce,
@@ -931,6 +935,26 @@ def dashboard(request: Request) -> Any:
         password_min_length=db.password_min_length(),
     )
     return HTMLResponse(html, headers={"Content-Security-Policy": CSP_TEMPLATE.format(nonce=nonce)})
+
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard(request: Request) -> Any:
+    return dashboard_page(request, "overview")
+
+
+@app.get("/activity", response_class=HTMLResponse)
+def activity_page(request: Request) -> Any:
+    return dashboard_page(request, "activity")
+
+
+@app.get("/feed", response_class=HTMLResponse)
+def feed_page(request: Request) -> Any:
+    return dashboard_page(request, "feed")
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request) -> Any:
+    return dashboard_page(request, "settings")
 
 
 @app.get("/api/stats")

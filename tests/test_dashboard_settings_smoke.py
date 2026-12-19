@@ -124,14 +124,10 @@ def _sign_in(page, base: str, errors: list[str] | None = None) -> None:
     page.click("button[type=submit]")
     page.wait_for_url(base + "/")
     try:
-        # initializePreferences() fills these options, so a second one means the
-        # settings script finished. Attached rather than visible because the
-        # drawer starts hidden, and a locator wait rather than a string predicate
-        # because the nonce-only script-src makes Chromium reject the latter as
-        # eval.
-        page.wait_for_selector(
-            "#timezone-select option:nth-child(2)", state="attached", timeout=5000
-        )
+        # The clock is rendered by the page script, so a UTC stamp means the
+        # script finished. A locator wait rather than a string predicate because
+        # the nonce-only script-src makes Chromium reject the latter as eval.
+        page.wait_for_selector("#utc-clock:has-text('UTC')", state="attached", timeout=5000)
     except Exception as exc:
         detail = f"; JS errors: {errors}" if errors else ""
         raise AssertionError(f"settings did not initialize{detail}") from exc
@@ -154,16 +150,13 @@ def _change_password_via_api(base: str, current: str, new: str) -> bool:
 
 
 def _open_settings(page) -> None:
-    """Open the drawer unless a reload already restored it from the #settings hash."""
-    panel = page.locator("#settings-panel")
-    if panel.count() and panel.is_visible():
+    """Go to the Settings page through the top nav unless it is already open."""
+    if page.url.rstrip("/").endswith("/settings"):
         return
-    opener = page.locator("#settings-open")
-    if opener.count() and opener.is_visible():
-        opener.click()
-        panel.wait_for()
-        return
-    raise AssertionError("no visible settings opener")
+    link = page.locator('.topnav a[href="/settings"]')
+    assert link.is_visible(), "Settings link missing from the top nav"
+    link.click()
+    page.wait_for_url(re.compile(r"/settings$"))
 
 
 def test_settings_initialize_without_js_errors(dashboard):
@@ -178,13 +171,11 @@ def test_settings_initialize_without_js_errors(dashboard):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             _sign_in(page, dashboard, errors)
 
-            page.click("#settings-open")
+            _open_settings(page)
             assert page.locator("#settings-panel").is_visible()
             assert page.locator("#timezone-select option").count() > 1
             assert page.locator("form.signout button").is_visible()
-            # The page behind the modal drawer leaves the tab order and a11y tree.
-            assert page.locator("main").evaluate("el => el.inert") is True
-            assert page.evaluate("location.hash") == "#settings"
+            assert page.evaluate("location.pathname") == "/settings"
             # The read-only Server group reports the deployed configuration.
             panel_text = page.locator("#settings-panel").inner_text()
             for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
@@ -207,7 +198,7 @@ def test_settings_initialize_without_js_errors(dashboard):
             browser.close()
 
 
-def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
+def test_top_nav_moves_between_section_pages(dashboard):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
@@ -216,62 +207,62 @@ def test_settings_drawer_traps_focus_and_escape_restores_it(dashboard):
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
-
-            opener = page.locator("#settings-open")
-            opener.click()
-            assert page.locator("#settings-panel").is_visible()
-            assert opener.get_attribute("aria-expanded") == "true"
-            # Opening the drawer moves focus into it.
-            assert page.evaluate("document.activeElement.id") == "settings-close"
-
-            # Shift+Tab from the first control wraps to the last control ...
-            page.keyboard.press("Shift+Tab")
-            assert page.evaluate(
-                "document.activeElement === document.querySelector('#settings-panel form.signout button')"
-            ) is True
-            # ... and Tab from the last control wraps back to the first, so focus
-            # never reaches the page behind the modal drawer.
-            page.keyboard.press("Tab")
-            assert page.evaluate("document.activeElement.id") == "settings-close"
-
-            page.keyboard.press("Escape")
-            assert page.locator("#settings-panel").is_hidden()
-            assert page.locator("#settings-backdrop").is_hidden()
-            assert opener.get_attribute("aria-expanded") == "false"
-            # Focus returns to the control that opened the drawer.
-            assert page.evaluate("document.activeElement.id") == "settings-open"
-            # Closing restores the page and drops the deep link.
-            assert page.locator("main").evaluate("el => el.inert") is False
-            assert page.evaluate("location.hash") == ""
+            for href, heading in (
+                ("/activity", "Recent Activity"),
+                ("/feed", "SSH Blocklist Feed"),
+                ("/settings", "Settings"),
+                ("/", "Top Offenders"),
+            ):
+                link = page.locator(f'.topnav a[href="{href}"]')
+                assert link.is_visible()
+                link.click()
+                page.wait_for_url(re.compile(re.escape(href) + r"$"))
+                assert page.locator("h1").first.inner_text().strip() == heading or heading in page.locator("main").inner_text()
+                assert link.get_attribute("aria-current") == "page"
         finally:
             context.close()
             browser.close()
 
 
-def test_settings_nav_item_opens_the_drawer_on_a_phone_and_escape_returns_focus(dashboard):
+def test_nav_links_stay_reachable_on_a_phone(dashboard):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        # Narrow enough that the nav links are hidden: the Settings item has to
-        # survive that breakpoint, since it is now the only drawer opener.
+        # Narrow enough that the old layout hid the nav links.
         context = browser.new_context(viewport={"width": 390, "height": 844}, timezone_id="UTC")
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
-
-            opener = page.locator("#settings-open")
-            assert opener.is_visible()
-            opener.click()
+            for href in ("/", "/activity", "/feed", "/settings"):
+                assert page.locator(f'.topnav a[href="{href}"]').is_visible()
+            page.locator('.topnav a[href="/settings"]').click()
+            page.wait_for_url(re.compile(r"/settings$"))
             assert page.locator("#settings-panel").is_visible()
-            assert opener.get_attribute("aria-expanded") == "true"
-            assert page.evaluate("document.activeElement.id") == "settings-close"
+        finally:
+            context.close()
+            browser.close()
 
-            page.keyboard.press("Escape")
-            assert page.locator("#settings-panel").is_hidden()
-            assert page.locator("#settings-backdrop").is_hidden()
-            assert opener.get_attribute("aria-expanded") == "false"
-            assert page.evaluate("document.activeElement.id") == "settings-open"
+
+def test_display_preferences_apply_on_other_pages(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            _sign_in(page, dashboard)
+            _open_settings(page)
+            page.select_option("#format-select", "%d/%m/%Y %H:%M:%S %Z")
+            page.select_option("#relative-select", "verbose")
+            page.locator('.topnav a[href="/activity"]').click()
+            page.wait_for_url(re.compile(r"/activity$"))
+            page.wait_for_selector("#utc-clock:has-text('/')")
+            clock = page.locator("#utc-clock").inner_text().strip()
+            assert re.match(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2} ", clock), clock
+            assert page.evaluate("activeDateFormat") == "%d/%m/%Y %H:%M:%S %Z"
+            assert page.evaluate("activeRelativeFormat") == "verbose"
         finally:
             context.close()
             browser.close()
@@ -307,9 +298,9 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             page.wait_for_selector("#retention-status-msg.ok")
             assert f"{new_days} days" in status.inner_text()
 
-            page.reload(wait_until="load")
+            page.goto(dashboard + "/", wait_until="load")
             # The retention card is rendered from the server, so it proves the save
-            # reached app_settings rather than just updating the drawer's input.
+            # reached app_settings rather than just updating the settings input.
             hint = page.locator("#retention .hint")
             hint.wait_for()
             assert f"older than {new_days} day" in hint.inner_text().lower()
@@ -334,7 +325,7 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
                     page.wait_for_selector("#retention-status-msg.ok")
                     assert days.input_value() == original
                     # Confirm the restore reached app_settings, not just the input.
-                    page.reload(wait_until="load")
+                    page.goto(dashboard + "/", wait_until="load")
                     hint = page.locator("#retention .hint")
                     hint.wait_for()
                     assert f"older than {original} day" in hint.inner_text().lower()
@@ -563,7 +554,7 @@ def test_shorter_window_warns_before_saving(dashboard):
                 browser.close()
 
 
-def test_settings_deep_link_opens_the_drawer(dashboard):
+def test_old_settings_deep_link_redirects_to_settings_page(dashboard):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as playwright:
@@ -573,13 +564,8 @@ def test_settings_deep_link_opens_the_drawer(dashboard):
             page = context.new_page()
             _sign_in(page, dashboard)
             page.goto(dashboard + "/#settings", wait_until="load")
-            page.wait_for_selector("#settings-panel")
+            page.wait_for_url(re.compile(r"/settings$"))
             assert page.locator("#settings-panel").is_visible()
-            assert page.locator("main").evaluate("el => el.inert") is True
-
-            page.keyboard.press("Escape")
-            assert page.locator("#settings-panel").is_hidden()
-            assert page.evaluate("location.hash") == ""
         finally:
             context.close()
             browser.close()
