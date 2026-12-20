@@ -464,6 +464,7 @@
     transition: border-color .15s ease, color .15s ease;
   }
   .chip:hover { border-color: rgba(76, 194, 255, .5); color: var(--text); }
+  .phone-only { display: none; }
   .feed {
     margin: 0; padding: 0; list-style: none;
     max-height: 340px; overflow-y: auto;
@@ -610,6 +611,14 @@
     .feed .ip { min-width: 0; flex: 1 1 auto; }
     .cred-summary { grid-template-columns: 1fr; gap: 1rem; }
     .trend-grid, .feed-rules { grid-template-columns: 1fr; }
+    .phone-only { display: inline-flex; }
+    /* Long helper text squeezed these labels into two lines on phones. */
+    .settings-group[aria-labelledby="settings-honeypot"] .settings-inline {
+      flex-direction: column; align-items: flex-start; gap: .35rem;
+    }
+    .settings-group[aria-labelledby="settings-honeypot"] .settings-inline-controls {
+      width: 100%; flex-wrap: wrap;
+    }
     /* Table headers are hidden on phones, so sort controls move into the form. */
     .filter-field.phone-sort { display: block; }
     .feed .meta { flex-basis: 100%; margin-left: 0; text-align: left; }
@@ -927,6 +936,7 @@
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="{{ activity_export }}">Export CSV</a>
+          {% if retention.admin_enabled %}<button class="chip phone-only" id="bulk-select-all" type="button">Select all</button>{% endif %}
           {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
         </div>
       </div>
@@ -2266,10 +2276,13 @@
     const count = $('#bulk-count');
     if (count) count.textContent = `${checked.length} selected`;
     const all = $('#bulk-all');
+    const allChecked = checks.length > 0 && checked.length === checks.length;
     if (all) {
-      all.checked = checks.length > 0 && checked.length === checks.length;
+      all.checked = allChecked;
       all.indeterminate = checked.length > 0 && checked.length < checks.length;
     }
+    const phoneAll = $('#bulk-select-all');
+    if (phoneAll) phoneAll.textContent = allChecked ? 'Clear selection' : 'Select all';
   }
 
   document.addEventListener('change', (ev) => {
@@ -2279,6 +2292,14 @@
     } else if (ev.target.classList && ev.target.classList.contains('bulk-check')) {
       updateBulkBar();
     }
+  });
+
+  $('#bulk-select-all')?.addEventListener('click', () => {
+    const checks = [...document.querySelectorAll('.bulk-check')];
+    if (!checks.length) return;
+    const allChecked = checks.every((c) => c.checked);
+    checks.forEach((c) => { c.checked = !allChecked; });
+    updateBulkBar();
   });
 
   $('#bulk-clear')?.addEventListener('click', () => {

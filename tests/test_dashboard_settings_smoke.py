@@ -1210,7 +1210,9 @@ def test_new_dashboard_controls_work_in_browser(dashboard):
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        context = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="UTC")
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 900}, timezone_id="UTC", accept_downloads=True
+        )
         try:
             page = context.new_page()
             errors: list[str] = []
@@ -1280,6 +1282,13 @@ def test_new_dashboard_controls_work_in_browser(dashboard):
                 page.locator('.subnet-remove[data-cidr="8.8.4.0/24"]').click()
             assert "8.8.4.0/24" not in page.locator("#subnet-block-list").inner_text()
 
+            # Incident report downloads as a Markdown attachment.
+            page.goto(dashboard + "/ip/8.8.4.70", wait_until="load")
+            with page.expect_download() as report_download:
+                page.locator('a[href$="/report"]').click()
+            report = Path(report_download.value.path()).read_text()
+            assert report.startswith("# Incident report: 8.8.4.70")
+
             # Honeypot settings save from the Settings page.
             page.goto(dashboard + "/settings", wait_until="load")
             page.fill("#honeypot-port-input", "2223")
@@ -1289,6 +1298,80 @@ def test_new_dashboard_controls_work_in_browser(dashboard):
             page.fill("#honeypot-port-input", "22")
             page.click("#honeypot-save")
             page.wait_for_selector("#honeypot-status.ok")
+
+            # Backup downloads a SQLite file; integrity and vacuum report status.
+            with page.expect_download() as backup_download:
+                page.click("#backup-download")
+            backup = Path(backup_download.value.path()).read_bytes()
+            assert backup.startswith(b"SQLite format 3")
+            page.click("#integrity-check")
+            page.wait_for_selector("#maintenance-status.ok")
+            assert "ok" in page.locator("#maintenance-status").inner_text().lower()
+            page.click("#vacuum-db")
+            page.wait_for_selector("#maintenance-status:has-text('Vacuum finished')")
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_new_dashboard_controls_fit_on_a_phone(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for _ in range(3):
+        _insert_event(
+            "2026-03-05T13:00:00Z", "8.8.4.72", "password", "phoneuser", "phonepw"
+        )
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": 390, "height": 844}, timezone_id="UTC", accept_downloads=True
+        )
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+
+            # New panels stay inside the phone viewport on every page.
+            for path in (
+                "/?trend=30",
+                "/activity?ip=8.8.4.72",
+                "/credentials",
+                "/feed",
+                "/ip/8.8.4.72",
+                "/settings",
+            ):
+                page.goto(dashboard + path, wait_until="load")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= window.innerWidth + 1"
+                ), path
+
+            # The table header is hidden on phones, so Select all lives in the panel head.
+            page.goto(dashboard + "/activity?ip=8.8.4.72", wait_until="load")
+            select_all = page.locator("#bulk-select-all")
+            assert select_all.is_visible()
+            select_all.click()
+            assert page.locator("#bulk-count").inner_text().strip() == "3 selected"
+            assert select_all.inner_text().strip() == "Clear selection"
+            assert page.locator(".bulk-check:checked").count() == 3
+            select_all.click()
+            assert page.locator("#bulk-bar").is_hidden()
+            assert select_all.inner_text().strip() == "Select all"
+
+            # Honeypot rows stack their labels above the controls on phones.
+            page.goto(dashboard + "/settings", wait_until="load")
+            rows = page.evaluate(
+                """() => [...document.querySelectorAll(
+                    '.settings-group[aria-labelledby="settings-honeypot"] .settings-inline'
+                )].map((row) => {
+                    const label = row.querySelector('label').getBoundingClientRect();
+                    const controls = row.querySelector('.settings-inline-controls').getBoundingClientRect();
+                    return label.bottom <= controls.top + 1;
+                })"""
+            )
+            assert len(rows) == 3 and all(rows)
             assert errors == []
         finally:
             context.close()
