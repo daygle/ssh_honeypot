@@ -1378,3 +1378,28 @@ def test_new_dashboard_controls_fit_on_a_phone(dashboard):
         finally:
             context.close()
             browser.close()
+
+
+def test_dashboard_card_spacing(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            _sign_in(page, dashboard)
+            for path, upper, lower in (
+                ("/", "#trends", ".grid-two"),
+                ("/activity", "#activity", "#sessions"),
+                ("/credentials", "#credential-summary", "#credentials"),
+                ("/feed", "#feed", "#feed-rules"),
+            ):
+                page.goto(dashboard + path)
+                for width in (1280, 390):
+                    page.set_viewport_size({"width": width, "height": 844})
+                    top = page.locator(upper).bounding_box()
+                    bottom = page.locator(lower).bounding_box()
+                    gap = bottom["y"] - top["y"] - top["height"]
+                    assert gap == pytest.approx(16, abs=0.5), (path, width, gap)
+        finally:
+            browser.close()
