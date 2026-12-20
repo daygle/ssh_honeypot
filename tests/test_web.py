@@ -4,7 +4,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db
+from app import config, db
 from app.web import app
 
 
@@ -16,7 +16,8 @@ def _link_with(markup: str, needle: str) -> str:
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(config, "ALLOW_LEGACY_PUBLIC_DASHBOARD", True)
     with TestClient(app) as c:
         yield c
 

@@ -118,10 +118,10 @@ def _server_summary() -> dict[str, Any]:
 
 
 def setup_required() -> bool:
-    """Fresh databases with no environment-provided admin require initial setup."""
-    if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
-        return False
-    return db.admin_setup_required()
+    """Gate accountless installs, including upgrades, before serving telemetry."""
+    if config.ALLOW_LEGACY_PUBLIC_DASHBOARD:
+        return not (config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS) and db.admin_setup_required()
+    return not admin_enabled()
 
 
 def _admin_credentials() -> tuple[str, str, str | None] | None:
@@ -236,7 +236,15 @@ def _trusted_client_ip(request: Request) -> str | None:
     peer = request.client.host if request.client else "unknown"
     forwarded = request.headers.get("x-forwarded-for", "").strip()
     if _is_trusted_proxy(peer):
-        return _forwarded_client(forwarded) or peer
+        # Never authorize a visitor using the proxy's own LAN address.
+        if len(request.headers.getlist("x-forwarded-for")) != 1:
+            return None
+        try:
+            for hop in forwarded.split(","):
+                ipaddress.ip_address(hop.strip())
+        except ValueError:
+            return None
+        return _forwarded_client(forwarded)
     if forwarded:
         return None
     return peer
@@ -507,7 +515,7 @@ def _admin_guard(request: Request) -> JSONResponse | None:
 
 
 def dashboard_requires_auth(request: Request) -> bool:
-    """Configured deployments protect dashboard data; empty legacy installs remain public."""
+    """Require authentication when an account is configured."""
     return admin_enabled() and not admin_auth(request)
 
 
@@ -528,13 +536,7 @@ def page_requires_auth(request: Request) -> bool:
 
 
 def setup_available() -> bool:
-    """True while the install has no dashboard account to sign in with.
-
-    Unlike setup_required(), this also covers databases upgraded from before
-    the setup feature: they stay reachable without a login, but the operator
-    can create an account through the one-time setup link instead of editing
-    environment variables.
-    """
+    """Allow enrollment only while no account exists."""
     if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
         return False
     return db.admin_credentials() is None
@@ -642,7 +644,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if setup_available():
         log.warning(
             "Dashboard account setup is available. Read the one-time token from %s "
-            "(mode 0600) and open /setup?key=... from a trusted network. "
+            "(mode 0600) and enter it at /setup over a secure connection. "
             "The token expires after %d minutes.",
             db.setup_token_path(),
             config.SETUP_TOKEN_TTL_MINUTES,
@@ -689,8 +691,28 @@ async def auth_throttled_handler(request: Request, exc: AuthThrottled) -> Respon
     )
 
 
+_LAN_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
+))
+
+
+def _lan_client(request: Request) -> bool:
+    client = _trusted_client_ip(request)
+    if not client:
+        return False
+    try:
+        addr = ipaddress.ip_address(client)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+        addr = addr.ipv4_mapped
+    return any(addr in network for network in _LAN_NETWORKS)
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    if config.WEB_LAN_ONLY and not _lan_client(request):
+        return PlainTextResponse("Forbidden", status_code=403, headers={"Cache-Control": "no-store"})
     request_id = request.headers.get("X-Request-ID") or secrets.token_hex(8)
     request.state.request_id = request_id
     metrics.inc("http_requests_total")
@@ -714,34 +736,18 @@ async def security_headers(request: Request, call_next: Callable[[Request], Awai
     return response
 
 
-def valid_setup_token(request: Request) -> bool:
-    return db.validate_setup_token(request.query_params.get("key", ""))
-
-
 def _setup_without_token(request: Request) -> bool:
     """True when this client may run first-run setup without the setup token.
 
-    Setup is open to the machine itself and to private networks so a fresh
-    install stores its admin hash straight from /setup. A public client still
-    needs the one-time token, which only somebody with host access can read.
+    Local setup is an explicit opt-in for isolated networks.
     """
     if not config.SETUP_TRUST_LOCAL_NETWORK:
         return False
-    client = _trusted_client_ip(request)
-    if client is None:
-        # Forwarded by an unlisted proxy: the real client is not known, so do
-        # not extend the local-network shortcut to whoever it forwarded.
-        return False
-    try:
-        addr = ipaddress.ip_address(client.split("%", 1)[0])
-    except ValueError:
-        # An unparseable address is not treated as local.
-        return False
-    return addr.is_private
+    return _lan_client(request)
 
 
-def setup_link_page() -> HTMLResponse:
-    """Explain how to obtain the token when /setup is opened without one.
+def setup_token_page(*, invalid: bool = False) -> HTMLResponse:
+    """Request the setup token without putting it into a URL.
 
     Bare "/setup" is where a fresh install's dashboard redirects, so this page
     has to tell the operator what to run instead of dead-ending them.
@@ -749,9 +755,10 @@ def setup_link_page() -> HTMLResponse:
     return HTMLResponse(
         templates.get_template("setup_required.html").render(
             token_path=str(db.setup_token_path()),
+            invalid=invalid,
             ttl_minutes=config.SETUP_TOKEN_TTL_MINUTES,
         ),
-        status_code=404,
+        status_code=403 if invalid else 200,
         headers={
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
@@ -765,11 +772,15 @@ def setup_page(request: Request) -> Any:
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
     if not setup_available():
         return RedirectResponse("/", status_code=303)
-    if not valid_setup_token(request) and not _setup_without_token(request):
-        return setup_link_page()
+    if not _setup_without_token(request):
+        return setup_token_page()
+    return _setup_form("")
+
+
+def _setup_form(token: str) -> HTMLResponse:
     return HTMLResponse(
         templates.get_template("setup.html").render(
-            error=None, setup_key=db.setup_token() or "", password_min_length=db.password_min_length()
+            error=None, setup_key=token, password_min_length=db.password_min_length()
         ),
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": FORM_CSP},
     )
@@ -792,7 +803,9 @@ async def setup_admin(request: Request) -> Any:
     token_ok = db.validate_setup_token(submitted_token)
     if not token_ok and not _setup_without_token(request):
         _record_auth_failure(_throttle_key("setup:" + _client_ip(request)))
-        return setup_link_page()
+        return setup_token_page(invalid=True)
+    if token_ok and "username" not in values:
+        return _setup_form(submitted_token)
     username = values.get("username", [""])[0].strip()
     password = values.get("password", [""])[0]
     confirmation = values.get("password_confirm", [""])[0]
@@ -873,7 +886,7 @@ async def login_submit(request: Request) -> Any:
     if not admin_enabled():
         return login_page(
             request,
-            error="No dashboard account exists yet. Create one from the setup link first.",
+            error="No dashboard account exists yet. Create one at /setup first.",
             status_code=409,
         )
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":

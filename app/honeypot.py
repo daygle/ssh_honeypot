@@ -175,6 +175,11 @@ class DaygleSSHServer(asyncssh.SSHServer):
         # Always require authentication so the session is always refused.
         return True
 
+    def auth_completed(self) -> None:
+        """Fail closed even if an authentication method unexpectedly succeeds."""
+        self._conn.abort()
+        log.error("unexpected SSH authentication success, connection aborted")
+
     def password_auth_supported(self) -> bool:
         return True
 
@@ -242,6 +247,15 @@ async def start() -> Any:
         config.HONEYPOT_HOST,
         settings["port"],
         server_factory=DaygleSSHServer,
+        config=None,
+        authorized_client_keys=None,
+        host_based_auth=False,
+        gss_auth=False,
+        gss_kex=False,
+        kbdint_auth=False,
+        agent_forwarding=False,
+        x11_forwarding=False,
+        login_timeout=30,
         server_host_keys=[_load_or_create_host_key()],
         server_version=settings["banner"],
     )

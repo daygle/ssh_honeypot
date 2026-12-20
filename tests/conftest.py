@@ -11,11 +11,13 @@ os.environ["RETENTION_AUTO_PURGE"] = "0"
 
 import pytest
 
-from app import db, metrics
+from app import config, db, metrics
 
 
 @pytest.fixture(autouse=True)
-def fresh_db():
+def fresh_db(monkeypatch):
+    # TestClient uses a synthetic peer name. Network-policy tests supply real IPs.
+    monkeypatch.setattr(config, "WEB_LAN_ONLY", False)
     metrics.reset()
     db.init_db()
     with db._connect() as conn:

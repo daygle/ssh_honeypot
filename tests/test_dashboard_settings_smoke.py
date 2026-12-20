@@ -19,7 +19,6 @@ import sqlite3
 import subprocess
 import sys
 import time
-import urllib.parse
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -58,6 +57,7 @@ def dashboard(tmp_path_factory):
             "WEB_HOST": "127.0.0.1",
             "WEB_PORT": str(port),
             "DB_PATH": str(work / "honeypot.db"),
+            "DATA_DIR": str(work),
         }
     )
     # No environment credentials: the account is created through the real
@@ -96,21 +96,22 @@ def dashboard(tmp_path_factory):
             log.flush()
             raise AssertionError(f"dashboard did not start:\n{log_path.read_text()}")
 
-        # First-run setup from loopback needs no token, which is the documented
-        # path for a fresh install on the LAN.
-        setup_body = urllib.parse.urlencode(
-            {"username": USER, "password": PASSWORD, "password_confirm": PASSWORD}
-        ).encode()
-        setup_request = urllib.request.Request(  # noqa: S310 - loopback http URL
-            base + "/setup",
-            data=setup_body,
-            headers={"content-type": "application/x-www-form-urlencoded"},
-        )
-        with urllib.request.urlopen(setup_request, timeout=5) as res:  # noqa: S310
-            if res.status != 200:
-                raise AssertionError(f"first-run setup failed with {res.status}")
-
         try:
+            from playwright.sync_api import sync_playwright
+
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                page = browser.new_page()
+                page.goto(base + "/setup")
+                page.fill("#setup_key", (work / "setup_token").read_text().strip())
+                page.click("button[type=submit]")
+                page.fill("#username", USER)
+                assert page.url == base + "/setup"
+                page.fill("#password", PASSWORD)
+                page.fill("#password_confirm", PASSWORD)
+                page.click("button[type=submit]")
+                page.wait_for_url(re.compile(r"/login(?:\?|$)"))
+                browser.close()
             yield base
         finally:
             if proc.poll() is None:

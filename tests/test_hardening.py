@@ -292,7 +292,8 @@ def test_readyz_and_metrics(client):
     assert metrics.startswith("# TYPE")
 
 
-def test_api_ips_paginates(client):
+def test_api_ips_paginates(client, monkeypatch):
+    monkeypatch.setattr(config, "ALLOW_LEGACY_PUBLIC_DASHBOARD", True)
     for ip in ("203.0.113.1", "203.0.113.2", "203.0.113.3"):
         db.record_event("connect", ip)
 
