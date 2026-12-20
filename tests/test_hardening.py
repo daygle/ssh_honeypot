@@ -3,6 +3,9 @@
 import base64
 import json
 import sqlite3
+import threading
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -543,3 +546,37 @@ def test_maintenance_restore_audits_the_swap(tmp_path, capsys):
     newest = db.recent_admin_actions(1)[0]
     assert newest["action"] == "cli_restored_backup"
     assert newest["detail"] == f"backup={backup.name} schema_version={db.SCHEMA_VERSION}"
+
+
+@pytest.mark.parametrize("method", ["form", "basic"])
+def test_pending_attempts_count_toward_auth_limit(client, monkeypatch, method):
+    monkeypatch.setattr(config, "WEB_ADMIN_USER", "admin")
+    monkeypatch.setattr(config, "WEB_ADMIN_PASS", "secret")
+    monkeypatch.setattr(config, "AUTH_FAILURE_LIMIT", 2)
+    monkeypatch.setattr(web, "_AUTH_CACHE", {})
+    monkeypatch.setattr(web, "_AUTH_FAILURES", OrderedDict())
+    monkeypatch.setattr(web, "_AUTH_PENDING", {})
+    started = threading.Barrier(3, timeout=10)
+    release = threading.Event()
+
+    def verify(*args):
+        started.wait()
+        assert release.wait(timeout=10)
+        return False
+
+    def attempt():
+        if method == "basic":
+            return client.get("/api/stats", headers=_basic("admin", "wrong"))
+        return client.post("/login", data={"username": "admin", "password": "wrong"})
+
+    monkeypatch.setattr(web, "_verify_admin_credentials", verify)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(attempt) for _ in range(2)]
+        try:
+            started.wait()
+            assert attempt().status_code == 429
+        finally:
+            release.set()
+        assert [task.result().status_code for task in pending] == [401, 401]
+    assert not web._AUTH_PENDING
+    assert attempt().status_code == 429
