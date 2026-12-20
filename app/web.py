@@ -164,6 +164,7 @@ class AuthThrottled(Exception):
 
 _AUTH_CACHE: dict[str, tuple[float, bool]] = {}
 _AUTH_FAILURES: OrderedDict[str, list[float]] = OrderedDict()
+_AUTH_PENDING: dict[str, int] = {}
 _AUTH_LOCK = threading.Lock()
 _AUTH_CACHE_MAX = 2048
 # Cap the per-IP throttle map so a distributed failed-login spray cannot grow
@@ -280,7 +281,7 @@ def _basic_throttle_key(ip: str) -> str:
     return "basic:" + ip
 
 
-def _check_throttle(key: str) -> None:
+def _check_throttle(key: str, *, reserve: bool = False) -> None:
     now = time.monotonic()
     with _AUTH_LOCK:
         bucket = [t for t in _AUTH_FAILURES.get(key, []) if now - t < config.AUTH_FAILURE_WINDOW_SECONDS]
@@ -288,25 +289,41 @@ def _check_throttle(key: str) -> None:
             _AUTH_FAILURES[key] = bucket
         else:
             _AUTH_FAILURES.pop(key, None)
-        if len(bucket) >= config.AUTH_FAILURE_LIMIT:
+        pending = _AUTH_PENDING.get(key, 0)
+        if len(bucket) + pending >= config.AUTH_FAILURE_LIMIT:
             raise AuthThrottled
+        if reserve:
+            if not pending and len(_AUTH_PENDING) >= _AUTH_FAILURES_MAX:
+                raise AuthThrottled
+            _AUTH_PENDING[key] = pending + 1
+
+
+def _record_auth_failure_locked(key: str) -> None:
+    now = time.monotonic()
+    bucket = [t for t in _AUTH_FAILURES.get(key, []) if now - t < config.AUTH_FAILURE_WINDOW_SECONDS]
+    bucket.append(now)
+    _AUTH_FAILURES[key] = bucket
+    _AUTH_FAILURES.move_to_end(key)
+    while len(_AUTH_FAILURES) > _AUTH_FAILURES_MAX:
+        _AUTH_FAILURES.popitem(last=False)
+    metrics.inc("auth_failures_total")
 
 
 def _record_auth_failure(key: str) -> None:
-    now = time.monotonic()
     with _AUTH_LOCK:
-        bucket = [t for t in _AUTH_FAILURES.get(key, []) if now - t < config.AUTH_FAILURE_WINDOW_SECONDS]
-        bucket.append(now)
-        _AUTH_FAILURES[key] = bucket
-        _AUTH_FAILURES.move_to_end(key)
-        while len(_AUTH_FAILURES) > _AUTH_FAILURES_MAX:
-            _AUTH_FAILURES.popitem(last=False)
-        metrics.inc("auth_failures_total")
+        _record_auth_failure_locked(key)
 
 
-def _clear_auth_failures(key: str) -> None:
+def _finish_auth_attempt(key: str, verified: bool) -> None:
+    """Release one reservation and update completed failures in the same critical section."""
     with _AUTH_LOCK:
-        _AUTH_FAILURES.pop(key, None)
+        _AUTH_PENDING[key] -= 1
+        if not _AUTH_PENDING[key]:
+            del _AUTH_PENDING[key]
+        if verified:
+            _AUTH_FAILURES.pop(key, None)
+        else:
+            _record_auth_failure_locked(key)
 
 
 SESSION_COOKIE_NAME = "daygle_session"
@@ -394,18 +411,20 @@ def _basic_admin_auth(request: Request) -> bool:
     cached = _auth_cache_get(cache_key)
     if cached is not None:
         return cached
-    ip = _client_ip(request)
-    _check_throttle(_basic_throttle_key(ip))
+    key = _basic_throttle_key(_client_ip(request))
+    _check_throttle(key, reserve=True)
+    verified = False
     try:
-        decoded = base64.b64decode(auth.split(" ", 1)[1], validate=True).decode("utf-8")
+        try:
+            decoded = base64.b64decode(auth.split(" ", 1)[1], validate=True).decode("utf-8")
+        except (IndexError, ValueError):
+            return False
         user, _sep, password = decoded.partition(":")
-    except (IndexError, ValueError):
-        _record_auth_failure(_basic_throttle_key(ip))
+        verified = _verify_admin_credentials(user, password, credentials)
+    finally:
+        _finish_auth_attempt(key, verified)
+    if not verified:
         return False
-    if not _verify_admin_credentials(user, password, credentials):
-        _record_auth_failure(_basic_throttle_key(ip))
-        return False
-    _clear_auth_failures(_basic_throttle_key(ip))
     _auth_cache_put(cache_key, True)
     return True
 
@@ -884,7 +903,7 @@ async def login_submit(request: Request) -> Any:
         next_path = candidate
     throttle_key = _throttle_key(_client_ip(request))
     try:
-        _check_throttle(throttle_key)
+        _check_throttle(throttle_key, reserve=True)
     except AuthThrottled:
         return login_page(
             request,
@@ -893,9 +912,15 @@ async def login_submit(request: Request) -> Any:
             next_path=next_path,
             status_code=429,
         )
-    credentials = _admin_credentials()
-    if not credentials or not await asyncio.to_thread(_verify_admin_credentials, username, password, credentials):
-        _record_auth_failure(throttle_key)
+    verified = False
+    try:
+        credentials = _admin_credentials()
+        if credentials:
+            verified = await asyncio.to_thread(_verify_admin_credentials, username, password, credentials)
+    finally:
+        # A cancelled request must not free a verification slot without accounting for it.
+        _finish_auth_attempt(throttle_key, verified)
+    if not credentials or not verified:
         return login_page(
             request,
             error="That username or password is not correct.",
@@ -903,7 +928,6 @@ async def login_submit(request: Request) -> Any:
             next_path=next_path,
             status_code=401,
         )
-    _clear_auth_failures(throttle_key)
     token = secrets.token_urlsafe(32)
     if not db.create_admin_session(
         _hash_session_token(token), username, config.SESSION_TTL_HOURS, expected_salt=credentials[2]
