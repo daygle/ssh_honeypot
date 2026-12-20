@@ -296,6 +296,7 @@
     border-radius: 14px;
     padding: 1.35rem 1.45rem;
   }
+  .wrap > .panel + :is(.panel, .grid-two) { margin-top: 1rem; }
   .panel-head {
     display: flex; align-items: baseline; gap: .85rem;
     margin-bottom: 1.1rem;
@@ -397,7 +398,6 @@
     text-align: right;
   }
   .cred-list .empty { display: block; color: var(--dim); font-size: .84rem; }
-  .cred-summary-panel { margin-bottom: 1rem; }
 
   /* ---------- hourly chart ---------- */
   .chart {
@@ -491,9 +491,6 @@
   .ev-del { margin-left: .4rem; font-size: .7rem; padding: .18rem .42rem; }
   .ev-del:hover { border-color: rgba(255, 107, 129, .6); color: var(--rose); }
   .ev-del.confirm { border-color: var(--rose); color: var(--rose); }
-  /* The card sits between the stats grid and .grid-two, both of which set
-     their own spacing; without this it butts up against the row below. */
-  #retention { margin-bottom: 1rem; }
   .retention-body { margin-top: .25rem; }
   .retention-body p { margin: 0; font-size: .82rem; color: var(--muted); }
 
@@ -1022,7 +1019,7 @@
       <h1>Credential Attempts</h1>
       <p class="lede">Every username and password, or username and public key, that a client tried. Newest first.</p>
     </div>
-    <article class="panel cred-summary-panel" id="credential-summary">
+    <article class="panel" id="credential-summary">
       <div class="panel-head">
         <h2>Credential Summary</h2>
         <span class="hint">Most Tried · All Time · Top 5</span>
