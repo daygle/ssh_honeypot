@@ -60,7 +60,7 @@
   main, header, footer { position: relative; z-index: 1; }
   main { flex: 1 0 auto; }
 
-  .wrap { width: min(1180px, 100% - 2.5rem); margin-inline: auto; }
+  .wrap { width: min(1320px, 100% - 2.5rem); margin-inline: auto; }
 
   .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
@@ -92,7 +92,7 @@
   }
   .brand-name { font-weight: 650; letter-spacing: -.01em; font-size: 1.02rem; }
   .brand-name span { color: var(--sky); }
-  .topnav { display: flex; gap: 1.4rem; margin-left: .5rem; }
+  .topnav { display: flex; gap: 1rem; margin-left: .5rem; align-items: center; }
   .topnav a { color: var(--muted); text-decoration: none; font-size: .86rem; letter-spacing: .01em; }
   .topnav a:hover { color: var(--text); }
   .topnav a[aria-current="page"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--sky); padding-bottom: .15rem; }
@@ -125,7 +125,6 @@
   .topnav .nav-signout button:hover { color: var(--rose); }
 
   /* ---------- settings page ---------- */
-  .settings-body { padding: 0; }
   .settings-group { padding: 1rem 0; }
   .settings-group + .settings-group { border-top: 1px solid var(--line-soft); }
   .settings-group h3 {
@@ -158,7 +157,6 @@
     text-decoration: underline; text-underline-offset: 3px;
   }
   .settings-link:hover { color: var(--text); }
-  .settings-link[hidden] { display: none; }
   .settings-session-user { margin: .55rem 0 .1rem; font-size: .82rem; color: var(--text); }
   .settings-session-user strong { font-family: var(--mono); }
   .settings-subhead {
@@ -197,7 +195,7 @@
   .settings-page .signout .chip:hover { border-color: rgba(255, 107, 129, .65); color: var(--rose); }
 
   /* ---------- hero ---------- */
-  .hero { padding: 4.25rem 0 2.75rem; }
+  .hero { padding: 2rem 0 1rem; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; }
   .eyebrow {
     display: inline-flex; align-items: center; gap: .55rem;
     font-size: .74rem; letter-spacing: .18em;
@@ -207,21 +205,7 @@
     padding: .35rem .8rem; border-radius: 999px;
     margin-bottom: 1.35rem;
   }
-  .hero h1 {
-    font-size: clamp(2.1rem, 4.6vw, 3.65rem);
-    line-height: 1.06;
-    letter-spacing: -.025em;
-    font-weight: 680;
-    margin: 0 0 1.1rem;
-    max-width: 21ch;
-  }
-  .hero h1 em { font-style: normal; color: var(--emerald); }
-  .hero p.lede {
-    color: var(--muted);
-    font-size: 1.08rem;
-    max-width: 62ch;
-    margin: 0 0 1.6rem;
-  }
+  .hero h1 { font-size: clamp(1.8rem, 3.4vw, 2.5rem); letter-spacing: -.025em; margin: 0; }
   .hero-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
   .btn {
     display: inline-flex; align-items: center; gap: .55rem;
@@ -237,22 +221,6 @@
   .btn-primary:hover { background: #6bcfff; }
   .btn-ghost { border-color: var(--line); color: var(--text); background: rgba(16, 27, 43, .5); }
   .btn-ghost:hover { border-color: rgba(76, 194, 255, .5); }
-  .hero-meta {
-    margin-top: 1.6rem;
-    display: flex; flex-wrap: wrap; gap: .55rem 1.35rem;
-    color: var(--dim); font-size: .82rem;
-  }
-  .hero-meta span { display: inline-flex; align-items: center; gap: .45rem; }
-  .hero-meta code {
-    font-family: var(--mono);
-    color: var(--muted);
-    background: rgba(16, 27, 43, .7);
-    border: 1px solid var(--line-soft);
-    border-radius: 6px;
-    padding: .12rem .45rem;
-    font-size: .78rem;
-  }
-
   /* ---------- stats ---------- */
   .stats {
     display: grid;
@@ -347,7 +315,7 @@
   .trend-bars { display: flex; align-items: flex-end; gap: 3px; height: 72px; }
   .trend-bars .bar { flex: 1 1 0; min-height: 3px; background: var(--sky); border-radius: 3px 3px 0 0; opacity: .8; }
   .trend-axis { display: flex; justify-content: space-between; margin-top: .3rem; font-family: var(--mono); font-size: .62rem; color: var(--dim); }
-  .session-list { display: grid; gap: .55rem; }
+  .session-list { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
   .session-card { border: 1px solid var(--line-soft); border-radius: 10px; padding: .65rem .8rem; background: rgba(7, 11, 18, .35); }
   .session-top { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
   .session-meta { color: var(--muted); font-size: .76rem; margin-top: .18rem; }
@@ -491,9 +459,6 @@
   .ev-del { margin-left: .4rem; font-size: .7rem; padding: .18rem .42rem; }
   .ev-del:hover { border-color: rgba(255, 107, 129, .6); color: var(--rose); }
   .ev-del.confirm { border-color: var(--rose); color: var(--rose); }
-  .retention-body { margin-top: .25rem; }
-  .retention-body p { margin: 0; font-size: .82rem; color: var(--muted); }
-
   .page-section { padding-top: 2.75rem; }
   .page-head { margin-bottom: 1.4rem; }
   .page-head .eyebrow { margin-bottom: .8rem; }
@@ -554,6 +519,45 @@
   footer a { color: var(--muted); text-decoration: none; font-family: var(--mono); font-size: .78rem; }
   footer a:hover { color: var(--sky); }
 
+  .menu-toggle { display: none; }
+  .tabs { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: 1rem; border-bottom: 1px solid var(--line); }
+  .tabs a { color: var(--muted); padding: .65rem .6rem; font-size: .86rem; text-decoration: none; }
+  .tabs a:hover { color: var(--text); }
+  .tabs a[aria-current] { color: var(--sky); box-shadow: inset 0 -2px var(--sky); }
+  .settings-page { scroll-margin-top: 6rem; }
+  .settings-page h3 { margin: 0 0 .6rem; }
+  .settings-page .settings-field { max-width: 44rem; }
+  .settings-group .settings-inline { flex-wrap: wrap; }
+  .settings-group .settings-inline-controls { flex-wrap: wrap; }
+  .settings-group .settings-inline-controls .muted { font-size: .8rem; }
+  .settings-help, .settings-log { overflow-wrap: anywhere; }
+  .settings-page .settings-actions { max-width: 44rem; }
+  .session-card .session-top .session-meta { margin-left: auto; }
+  .settings-log { max-height: 25rem; overflow: auto; }
+  .session-card { overflow-wrap: anywhere; }
+  .danger { color: var(--rose); border-color: rgba(255,107,129,.4); }
+  .settings-actions .danger { margin-left: auto; }
+  .settings-page .settings-inline { justify-content: flex-start; }
+  .rule-add input { min-width: 0; }
+  @media (max-width: 1160px) {
+    .menu-toggle { display: inline-flex; margin-left: auto; }
+    .topbar .wrap { gap: .75rem; }
+    .topnav { order: 4; flex: 1 0 100%; display: grid; grid-template-columns: 1fr 1fr; margin: 0; gap: .5rem; }
+    .topnav a, .topnav button { padding: .6rem; }
+    .menu-toggle[aria-expanded="false"] + .topnav { display: none; }
+    .top-right { margin-left: 0; }
+  }
+  @media (max-width: 550px) {
+    .brand-name span { display: none; }
+    .top-right { order: 1; }
+    .menu-toggle { order: 2; margin-left: 0; }
+    .brand { margin-right: auto; }
+    .pill { font-size: .68rem; padding-inline: .45rem; letter-spacing: .04em; }
+    .tabs a { font-size: .8rem; padding-inline: .35rem; }
+  }
+  @media (max-width: 360px) {
+    .brand-name { display: none; }
+  }
   @media (max-width: 1020px) {
     .stats { grid-template-columns: repeat(2, 1fr); }
     .filter-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -561,13 +565,10 @@
     .grid-two { grid-template-columns: 1fr; }
   }
   @media (max-width: 720px) {
-    /* Every section is its own page, so the nav links stay on phones and
-       wrap onto a second row. Sign out lives on the Settings page here. */
-    .topnav { flex-wrap: wrap; gap: .35rem .9rem; margin-left: 0; }
-    .topnav .nav-signout { display: none; }
-    .hero { padding-top: 2.5rem; }
     .clock { display: none; }
-    .hero { padding-top: 3rem; }
+    .hero { padding-top: 1.5rem; }
+    .hero-actions { gap: .5rem; }
+    .hero-actions .btn { padding: .6rem .8rem; }
     .stats { grid-template-columns: 1fr; }
     .offenders li { grid-template-columns: minmax(0, 9.5rem) 1fr 3.25rem; }
     .feed .ip { min-width: 10rem; }
@@ -610,10 +611,10 @@
     .trend-grid, .feed-rules { grid-template-columns: 1fr; }
     .phone-only { display: inline-flex; }
     /* Long helper text squeezed these labels into two lines on phones. */
-    .settings-group[aria-labelledby="settings-honeypot"] .settings-inline {
+    .settings-group[aria-labelledby="settings-blocklist"] .settings-inline {
       flex-direction: column; align-items: flex-start; gap: .35rem;
     }
-    .settings-group[aria-labelledby="settings-honeypot"] .settings-inline-controls {
+    .settings-group[aria-labelledby="settings-blocklist"] .settings-inline-controls {
       width: 100%; flex-wrap: wrap;
     }
     /* Table headers are hidden on phones, so sort controls move into the form. */
@@ -630,7 +631,7 @@
 
 <header class="topbar">
   <div class="wrap">
-    <a class="brand" href="/">
+    <a class="brand" href="/" aria-label="Daygle SSH Honeypot overview">
       <span class="brand-mark" aria-hidden="true">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#4cc2ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z"></path>
@@ -639,11 +640,14 @@
       </span>
       <span class="brand-name">Daygle <span>SSH Honeypot</span></span>
     </a>
-    <nav class="topnav">
+    <button class="chip menu-toggle" type="button" aria-controls="main-nav" aria-expanded="false">Menu</button>
+    <nav class="topnav" id="main-nav" aria-label="Main">
       <a href="/"{% if page == 'overview' %} aria-current="page"{% endif %}>Overview</a>
       <a href="/activity"{% if page in ('activity', 'ip') %} aria-current="page"{% endif %}>Activity</a>
+      <a href="/sessions"{% if page == 'sessions' %} aria-current="page"{% endif %}>Sessions</a>
       <a href="/credentials"{% if page == 'credentials' %} aria-current="page"{% endif %}>Credentials</a>
-      <a href="/feed"{% if page == 'feed' %} aria-current="page"{% endif %}>SSH Blocklist Feed</a>
+      <a href="/feed"{% if page == 'feed' %} aria-current="page"{% endif %}>Blocklist</a>
+      <a href="/system"{% if page == 'system' %} aria-current="page"{% endif %}>System</a>
       <a href="/settings"{% if page == 'settings' %} aria-current="page"{% endif %}>Settings</a>
       {% if retention.admin_enabled %}
       <form class="nav-signout" method="post" action="/logout">
@@ -776,28 +780,14 @@
 
 <main>{% if page == 'overview' %}
   <section class="hero wrap">
-    <span class="eyebrow">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg>
-      Honeypot · Connection Watchtower
-    </span>
-    <h1>Every hand that reaches for <em>port 22</em> - on the record.</h1>
-    <p class="lede">
-      This server runs a decoy SSH service. It accepts every connection, captures the source IP,
-      client banner and credential guesses, then turns every probe away. Nothing is trusted,
-      nothing is granted - just observed and filed.
-    </p>
+    <h1>SSH Overview</h1>
     <div class="hero-actions">
       <a class="btn btn-primary" href="/export.csv">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"></path><path d="M7 11l5 5 5-5"></path><path d="M5 21h14"></path></svg>
         Export Events (CSV)
       </a>
-      <a class="btn btn-ghost" href="/ssh-blocklist.txt">Raw IP SSH Blocklist</a>
+      <a class="btn btn-ghost" href="/ssh-blocklist.txt">Raw blocklist</a>
       <a class="btn btn-ghost" href="/api/stats">JSON API</a>
-    </div>
-    <div class="hero-meta">
-      <span>Last Contact <strong id="hero-last" class="mono">{{ stats.last_seen or 'Never' }}</strong></span>
-      <span>Captured Live Into <code>SQLite</code></span>
-      <span>Feed it to <code>fail2ban</code>, <code>ufw</code> or any firewall</span>
     </div>
   </section>
 
@@ -836,27 +826,6 @@
         <div class="stat-sub" id="stat-last-sub">{{ stats.last_seen or 'No Attempts Recorded Yet' }}</div>
       </article>
     </div>
-
-    {% if retention.enabled %}
-    <article class="panel" id="retention">
-      <div class="panel-head">
-        <h2>Retention</h2>
-        <span class="hint">Events Older Than {{ retention.days }} Day{{ 's' if retention.days != 1 }} Are Candidates For Purge</span>
-        <span class="spacer"></span>
-        <span class="chip" id="retention-count">{{ retention.older_than }} event{{ 's' if retention.older_than != 1 }} older than {{ retention.days }} day{{ 's' if retention.days != 1 }}</span>
-      </div>
-      <div class="retention-body">
-        <p>
-          The dashboard is set to keep events for <strong>{{ retention.days }} day{{ 's' if retention.days != 1 }}</strong>; anything older is a purge candidate.
-          {% if retention.admin_enabled %}
-          Adjust the window in <strong>Settings</strong> and use <strong>Purge now</strong> there to remove old events.
-          {% else %}
-          <span class="dimmed">No dashboard account yet — open the setup link (token in <code>DATA_DIR/setup_token</code>) to enable manual purge.</span>
-          {% endif %}
-        </p>
-      </div>
-    </article>
-    {% endif %}
 
     {% if trends %}
     <article class="panel" id="trends">
@@ -919,7 +888,7 @@
 {% elif page == 'activity' %}
   <section class="wrap page-section">
     <div class="page-head">
-      <span class="eyebrow">Activity</span>
+      <span class="eyebrow">Event log</span>
       <h1>Recent Activity</h1>
       <p class="lede">Every connection, credential attempt and client banner the honeypot recorded, newest first.</p>
     </div>
@@ -928,13 +897,12 @@
 {% if page == 'activity' %}
     <article class="panel" id="activity">
       <div class="panel-head">
-        <h2>Recent Activity</h2>
         <span class="hint" id="activity-hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · {{ activity_sort_hint }}{% if not activity_live %} · Live updates paused{% endif %}</span>
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="{{ activity_export }}">Export CSV</a>
           {% if retention.admin_enabled %}<button class="chip phone-only" id="bulk-select-all" type="button">Select all</button>{% endif %}
-          {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
+          {% if retention.admin_enabled %}<button class="chip danger" id="purge-all" type="button">Delete All Records</button>{% endif %}
         </div>
       </div>
       {{ filter_form('/activity', activity_filters, activity_methods, activity_errors, activity_export, page_sizes, activity_sort, activity_dir, activity_per_page) }}
@@ -989,17 +957,22 @@
         {% if activity_next %}<a class="chip" href="{{ activity_next }}">Older →</a>{% endif %}
       </div>
     </article>
+  </section>
+{% elif page == 'sessions' %}
+  <section class="wrap page-section">
+    <div class="page-head">
+      <span class="eyebrow">Investigation</span>
+      <h1>Recent Attack Sessions</h1>
+      <p class="lede">Up to 50 sessions from the latest 3,000 events. A gap over 10 minutes starts a new session for that IP.</p>
+    </div>
     <article class="panel" id="sessions">
-      <div class="panel-head">
-        <h2>Recent Attack Sessions</h2>
-        <span class="hint">Bursts From One IP · 10-Minute Gap</span>
-      </div>
       <div class="session-list">
         {% for s in sessions %}
         <div class="session-card">
           <div class="session-top">
             <a class="ip-link mono" href="/ip/{{ s.ip | urlencode }}">{{ s.ip }}</a>
             <span class="badge">{{ s.kind }}</span>
+            <span class="session-meta">{{ s.duration }} · {{ s.connections }} connection{{ 's' if s.connections != 1 }}</span>
           </div>
           <div class="session-meta">{{ s.events }} event{{ 's' if s.events != 1 }} · {{ s.auth_attempts }} credential attempt{{ 's' if s.auth_attempts != 1 }} · {{ s.start | datefmt }} → {{ s.end | datefmt }}</div>
           {% if s.usernames %}<div class="session-samples">Usernames: {{ s.usernames | join(', ') }}</div>{% endif %}
@@ -1015,10 +988,15 @@
 {% elif page == 'credentials' %}
   <section class="wrap page-section">
     <div class="page-head">
-      <span class="eyebrow">Credentials</span>
-      <h1>Credential Attempts</h1>
-      <p class="lede">Every username and password, or username and public key, that a client tried. Newest first.</p>
+      <span class="eyebrow">Authentication</span>
+      <h1>Credentials</h1>
+      <p class="lede">Explore common guesses or search individual authentication attempts.</p>
     </div>
+    <nav class="tabs" aria-label="Credential views">
+      <a href="/credentials?tab=summary"{% if tab == 'summary' %} aria-current="page"{% endif %}>Summary</a>
+      <a href="/credentials"{% if tab == 'attempts' %} aria-current="page"{% endif %}>Attempts</a>
+    </nav>
+    {% if tab == 'summary' %}
     <article class="panel" id="credential-summary">
       <div class="panel-head">
         <h2>Credential Summary</h2>
@@ -1057,9 +1035,10 @@
         </div>
       </div>
     </article>
+    {% else %}
     <article class="panel" id="credentials">
       <div class="panel-head">
-        <h2>Captured Credentials</h2>
+        <h2>Credential Attempts</h2>
         <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }}{% if cred_filtered %} matched{% else %} recorded{% endif %} · {{ cred_sort_hint }}</span>
         <span class="spacer"></span>
         <div class="head-actions">
@@ -1104,6 +1083,7 @@
       </div>
       {% endif %}
     </article>
+    {% endif %}
   </section>
 {% elif page == 'ip' %}
   <section class="wrap page-section">
@@ -1249,14 +1229,35 @@
 {% elif page == 'feed' %}
   <section class="wrap page-section">
     <div class="page-head">
-      <span class="eyebrow">Blocklist</span>
-      <h1>SSH Blocklist Feed</h1>
-      <p class="lede">Unique source addresses, most recent first. Copy them or fetch the filtered raw list.</p>
+      <span class="eyebrow">Access rules</span>
+      <h1>Blocklist</h1>
+      <p class="lede">Review firewall candidates, manage exceptions and configure automatic thresholds.</p>
     </div>
+    <nav class="tabs" aria-label="Blocklist views">
+      <a href="/feed"{% if tab == 'blocked' %} aria-current="page"{% endif %}>Blocked IPs</a>
+      <a href="/feed?tab=rules"{% if tab == 'rules' %} aria-current="page"{% endif %}>Rules</a>
+      <a href="/feed?tab=configuration"{% if tab == 'configuration' %} aria-current="page"{% endif %}>Configuration</a>
+    </nav>
+    {% if tab == 'blocked' %}
+    <article class="panel" id="blocklist-preview">
+      <div class="panel-head">
+        <h2>Firewall candidates</h2>
+        <span class="hint">{{ blocked|length }} entries · Manual blocks and sources meeting your thresholds</span>
+        <div class="head-actions">
+          <a class="chip" href="/feed/export">Export filtered list</a>
+        </div>
+      </div>
+      <p class="settings-help">Snapshot at page load. Your firewall must import the list to enforce it.{% if blocked|length > 100 %} Showing the first 100 entries.{% endif %}</p>
+      <ul class="feed">
+        {% for row in blocked[:100] %}
+        <li><span class="mono">{{ row.ip }}</span><span class="meta">{{ 'Manual' if row.manual else 'Automatic' }} · {{ row.events }} events</span></li>
+        {% else %}<li class="empty">No addresses match the current rules.</li>{% endfor %}
+      </ul>
+    </article>
     <article class="panel" id="feed">
       <div class="panel-head">
-        <h2>SSH Blocklist Feed</h2>
-        <span class="hint">Unique Source IPs, Most Recent First</span>
+        <h2>Source IP feed</h2>
+        <span class="hint">All observed sources · Exports use public IPv4 addresses without thresholds</span>
         {% if stats.ips_truncated %}
         <span class="hint">Showing {{ stats.ips|length }} of {{ stats.ips_total }}</span>
         {% endif %}
@@ -1280,10 +1281,25 @@
         {% endfor %}
       </ul>
     </article>
+    {% elif tab == 'rules' %}
+    <article class="panel" id="manual-blocks">
+      <div class="panel-head"><h2>Manual blocks</h2></div>
+      <ul class="rule-list">
+        {% for ip in manual_blocks %}
+        <li><a class="mono ip-link" href="/ip/{{ ip }}">{{ ip }}</a>
+          {% if retention.admin_enabled %}<button class="chip" data-unblock="{{ ip }}">Remove</button>{% endif %}</li>
+        {% else %}<li class="dimmed">No manual blocks.</li>{% endfor %}
+      </ul>
+      {% if retention.admin_enabled %}
+      <form class="rule-add" id="manual-add">
+        <input name="ip" placeholder="Public IPv4 address" aria-label="IP to block" required>
+        <button class="chip">Block IP</button>
+      </form>
+      {% endif %}
+    </article>
     <article class="panel" id="feed-rules">
       <div class="panel-head">
-        <h2>Blocklist Rules</h2>
-        <span class="hint">Allowlist and Subnet Blocks</span>
+        <h2>Network rules</h2>
       </div>
       <div class="feed-rules">
         <div>
@@ -1305,7 +1321,7 @@
         </div>
         <div>
           <h3 class="settings-subhead">Subnet Blocks</h3>
-          <p class="settings-help">Whole IPv4 networks removed from the feed, for example a /24.</p>
+          <p class="settings-help">Include an entire public IPv4 network in supported blocklist exports.</p>
           <ul class="rule-list" id="subnet-block-list">
             {% for sub in subnet_blocks %}
             <li><span class="mono">{{ sub.cidr }}</span>{% if retention.admin_enabled %}<button class="chip subnet-remove" type="button" data-cidr="{{ sub.cidr }}" aria-label="Remove subnet block {{ sub.cidr }}">Remove</button>{% endif %}</li>
@@ -1322,16 +1338,135 @@
         </div>
       </div>
     </article>
+    {% else %}
+    <article class="panel settings-page" id="blocklist-config">
+      <section class="settings-group" aria-labelledby="settings-blocklist">
+        <h3 id="settings-blocklist">Automatic blocking</h3>
+        <p class="settings-help">Set the minimum number of events, time window and maximum automatic entries for the filtered list.</p>
+        {% if retention.admin_enabled %}
+        <div class="settings-field settings-inline">
+          <label for="blocklist-min-events-input">Auto-block threshold</label>
+          <span class="settings-inline-controls">
+            <input class="retention-input" id="blocklist-min-events-input" type="number" min="1" max="100000" step="1" value="{{ honeypot_settings.min_events }}">
+            <span class="muted">events</span>
+          </span>
+        </div>
+        <div class="settings-field settings-inline">
+          <label for="blocklist-window-hours-input">Blocklist window</label>
+          <span class="settings-inline-controls">
+            <input class="retention-input" id="blocklist-window-hours-input" type="number" min="0" max="87600" step="1" value="{{ honeypot_settings.window_hours }}">
+            <span class="muted">hours (0 = all history)</span>
+          </span>
+        </div>
+        <div class="settings-field settings-inline">
+          <label for="blocklist-max-ips-input">Blocklist maximum</label>
+          <span class="settings-inline-controls">
+            <input class="retention-input" id="blocklist-max-ips-input" type="number" min="1" max="100000" step="1" value="{{ honeypot_settings.max_ips }}">
+            <span class="muted">automatic entries</span>
+          </span>
+        </div>
+        <p class="retention-status-msg" id="blocklist-status" role="status"></p>
+        <div class="settings-actions"><button class="chip" id="blocklist-save" type="button">Save configuration</button></div>
+        {% else %}<p>Sign in as an administrator to change the rules.</p>{% endif %}
+      </section>
+    </article>
+    {% endif %}
+  </section>
+{% elif page == 'system' %}
+  <section class="wrap page-section" id="system-panel">
+    <div class="page-head">
+      <span class="eyebrow">Operations</span>
+      <h1>System</h1>
+      <p class="lede">Check service health, manage stored events and review administrator actions.</p>
+    </div>
+    {% if retention.admin_enabled %}
+    <article class="panel settings-page" id="status">
+      <section class="settings-group" aria-labelledby="settings-server">
+        <h3 id="settings-server">System Status</h3>
+        <p class="settings-help">Service and storage details at page load.</p>
+        <dl class="settings-facts">
+          <dt>Honeypot</dt>
+          <dd class="mono">Port {{ server.honeypot_port }} · {{ server.listener }}</dd>
+          <dt>Database</dt>
+          <dd class="mono">{{ server.db_path }} · {{ server.db_size }} MiB</dd>
+          <dt>Runtime</dt>
+          <dd>Python {{ server.python }} · up {{ server.uptime }}</dd>
+          <dt>Setup</dt>
+          <dd>{% if server.setup_trust_local %}Local network may create the account{% else %}Setup token required from every address{% endif %}{% if server.setup_token_on_disk %} · token on disk{% endif %}</dd>
+          <dt>Trusted proxies</dt>
+          <dd>{{ server.trusted_proxies }} configured</dd>
+          <dt>Auto-purge</dt>
+          <dd>{% if server.auto_purge %}Every {{ server.purge_minutes }} minutes{% else %}Off{% endif %}</dd>
+        </dl>
+      </section>
+    </article>
+    {% endif %}
+    <article class="panel settings-page" id="retention">
+      <section class="settings-group" aria-labelledby="settings-data">
+        <h3 id="settings-data">Data Retention</h3>
+        {% if retention.admin_enabled %}
+        <p class="settings-help">Choose how long to keep events before they become eligible for deletion.</p>
+        <label class="settings-check" for="retention-off">
+          <input id="retention-off" type="checkbox">
+          <span>Keep every event (turn retention off)</span>
+        </label>
+        <div class="settings-field settings-inline">
+          <label for="retention-days-input">Keep events for</label>
+          <span class="settings-inline-controls">
+            <input class="retention-input" id="retention-days-input" type="number"
+                   min="1" max="9999" step="1"
+                   value="{{ retention.days }}"
+                   aria-label="Retention window in days">
+            <span class="muted">days</span>
+          </span>
+        </div>
+        <p class="retention-status-msg" id="retention-status-msg" role="status"></p>
+        <div class="settings-actions">
+          <button class="chip" id="retention-save" type="button">Save window</button>
+          <button class="chip danger" id="retention-purge" type="button">Purge now</button>
+        </div>
+        {% else %}
+        <p class="settings-help">No dashboard account exists yet, so retention cannot be changed here.
+          Open <a href="/setup">/setup</a> from this machine or a private network to create one.</p>
+        {% endif %}
+      </section>
+    </article>
+    {% if retention.admin_enabled %}
+    <article class="panel settings-page" id="maintenance">
+      <section class="settings-group" aria-labelledby="settings-maintenance">
+        <h3 id="settings-maintenance">Backup &amp; Maintenance</h3>
+        <p class="settings-help">Download a consistent database backup, check integrity, or reclaim space. VACUUM can take a moment on a large database.</p>
+        <div class="settings-actions">
+          <a class="chip" href="/api/backup" id="backup-download">Download database</a>
+          <button class="chip" id="integrity-check" type="button">Check integrity</button>
+          <button class="chip" id="vacuum-db" type="button">Vacuum database</button>
+        </div>
+        <p class="retention-status-msg" id="maintenance-status" role="status"></p>
+        <p class="settings-help"><strong>Restore steps:</strong> stop the app, run <code>python -m app.maintenance restore --input /path/to/backup.db --yes</code>, then start the app again. The live database is replaced only after the backup passes an integrity check.</p>
+      </section>
+    </article>
+    <article class="panel settings-page" id="audit">
+      <h3>Audit Log</h3>
+      <p class="settings-help">Recent admin actions · Latest 50</p>
+      {% if recent_actions %}
+
+      <ul class="settings-log" id="admin-actions">
+        {% for entry in recent_actions %}
+        <li><span class="mono" data-ts="{{ entry.ts }}">{{ entry.ts | datefmt }}</span> {{ entry.action }}{% if entry.detail %} · {{ entry.detail }}{% endif %} <span class="dimmed">{{ entry.actor }}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="settings-help">No admin actions recorded yet.</p>{% endif %}
+    </article>
+    {% endif %}
   </section>
 {% elif page == 'settings' %}
   <section class="wrap page-section">
     <div class="page-head">
       <span class="eyebrow">Preferences</span>
       <h1>Settings</h1>
-      <p class="lede">Appearance, retention, server facts and session controls.</p>
+      <p class="lede">Display preferences, SSH listener and account security.</p>
     </div>
     <article class="panel settings-page" id="settings-panel">
-<div class="settings-body">
     <section class="settings-group" aria-labelledby="settings-appearance">
       <h3 id="settings-appearance">Appearance</h3>
       <p class="settings-help">Applies to this browser only; saved in local storage.</p>
@@ -1363,43 +1498,11 @@
       </div>
       <button class="settings-link" id="reset-prefs" type="button">Reset display preferences</button>
     </section>
-    <section class="settings-group" aria-labelledby="settings-data">
-      <h3 id="settings-data">Data</h3>
-      {% if retention.admin_enabled %}
-      <p class="settings-help">Server-wide: how long captured events are kept before they become purge candidates.</p>
-      <label class="settings-check" for="retention-off">
-        <input id="retention-off" type="checkbox">
-        <span>Keep every event (turn retention off)</span>
-      </label>
-      <div class="settings-field settings-inline">
-        <label for="retention-days-input">Keep events for</label>
-        <span class="settings-inline-controls">
-          <input class="retention-input" id="retention-days-input" type="number"
-                 min="1" max="9999" step="1"
-                 value="{{ retention.days }}"
-                 aria-label="Retention window in days">
-          <span class="muted">days</span>
-        </span>
-      </div>
-      <p class="retention-status-msg" id="retention-status-msg" role="status"></p>
-      <div class="settings-actions">
-        <button class="chip" id="retention-save" type="button">Save window</button>
-        <button class="chip" id="retention-purge" type="button">Purge now</button>
-      </div>
-      {% else %}
-      <p class="settings-help">No dashboard account exists yet, so retention cannot be changed here.
-        Open <a href="/setup">/setup</a> from this machine or a private network to create one.</p>
-      {% endif %}
-      {% if retention.admin_enabled %}
-      <a class="settings-link" href="/#retention" id="settings-retention-link"{% if not retention.enabled %} hidden{% endif %}>
-        {{ retention.older_than }} event{{ 's' if retention.older_than != 1 }} older than {{ retention.days }} day{{ 's' if retention.days != 1 }}
-      </a>
-      {% endif %}
-    </section>
+
     {% if retention.admin_enabled %}
     <section class="settings-group" aria-labelledby="settings-honeypot">
       <h3 id="settings-honeypot">Honeypot</h3>
-      <p class="settings-help">Server-wide: saved values override the environment defaults. Port and banner changes restart the listener.</p>
+      <p class="settings-help">Changing the port or SSH banner restarts the listener. Saved values override environment defaults.</p>
       <div class="settings-field">
         <label for="honeypot-port-input">Listen port</label>
         <input class="settings-control" id="honeypot-port-input" type="number" min="1" max="65535" step="1" value="{{ honeypot_settings.port }}">
@@ -1409,72 +1512,14 @@
         <input class="settings-control" id="honeypot-banner-input" type="text" maxlength="200" value="{{ honeypot_settings.banner }}">
       </div>
       <p class="settings-help">Enter the banner without the <code>SSH-2.0-</code> prefix; the listener adds it.</p>
-      <div class="settings-field settings-inline">
-        <label for="blocklist-min-events-input">Auto-block threshold</label>
-        <span class="settings-inline-controls">
-          <input class="retention-input" id="blocklist-min-events-input" type="number" min="1" max="100000" step="1" value="{{ honeypot_settings.min_events }}">
-          <span class="muted">events</span>
-        </span>
-      </div>
-      <div class="settings-field settings-inline">
-        <label for="blocklist-window-hours-input">Blocklist window</label>
-        <span class="settings-inline-controls">
-          <input class="retention-input" id="blocklist-window-hours-input" type="number" min="0" max="87600" step="1" value="{{ honeypot_settings.window_hours }}">
-          <span class="muted">hours (0 = all history)</span>
-        </span>
-      </div>
-      <div class="settings-field settings-inline">
-        <label for="blocklist-max-ips-input">Blocklist maximum</label>
-        <span class="settings-inline-controls">
-          <input class="retention-input" id="blocklist-max-ips-input" type="number" min="1" max="100000" step="1" value="{{ honeypot_settings.max_ips }}">
-          <span class="muted">automatic entries</span>
-        </span>
-      </div>
       <p class="retention-status-msg" id="honeypot-status" role="status"></p>
       <div class="settings-actions">
         <button class="chip" id="honeypot-save" type="button">Save honeypot settings</button>
       </div>
     </section>
-    <section class="settings-group" aria-labelledby="settings-server">
-      <h3 id="settings-server">Server</h3>
-      <p class="settings-help">Read-only; change these through environment variables.</p>
-      <dl class="settings-facts">
-        <dt>Honeypot</dt>
-        <dd class="mono">port {{ server.honeypot_port }}{% if not server.honeypot_enabled %} · listener off{% endif %}</dd>
-        <dt>Database</dt>
-        <dd class="mono">{{ server.db_path }}</dd>
-        <dt>Runtime</dt>
-        <dd>Python {{ server.python }} · up {{ server.uptime }}</dd>
-        <dt>Setup</dt>
-        <dd>{% if server.setup_trust_local %}Local network may create the account{% else %}Setup token required from every address{% endif %}{% if server.setup_token_on_disk %} · token on disk{% endif %}</dd>
-        <dt>Trusted proxies</dt>
-        <dd>{{ server.trusted_proxies }} configured</dd>
-        <dt>Auto-purge</dt>
-        <dd>{% if server.auto_purge %}Every {{ server.purge_minutes }} minutes{% else %}Off{% endif %}</dd>
-      </dl>
-      {% if recent_actions %}
-      <h4 class="settings-subhead">Recent admin actions</h4>
-      <ul class="settings-log" id="admin-actions">
-        {% for entry in recent_actions %}
-        <li><span class="mono" data-ts="{{ entry.ts }}">{{ entry.ts | datefmt }}</span> {{ entry.action }}{% if entry.detail %} · {{ entry.detail }}{% endif %} <span class="dimmed">{{ entry.actor }}</span></li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-    </section>
-    <section class="settings-group" aria-labelledby="settings-maintenance">
-      <h3 id="settings-maintenance">Backup &amp; Maintenance</h3>
-      <p class="settings-help">Download a consistent database backup, check integrity, or reclaim space. VACUUM can take a moment on a large database.</p>
-      <div class="settings-actions">
-        <a class="chip" href="/api/backup" id="backup-download">Download database</a>
-        <button class="chip" id="integrity-check" type="button">Check integrity</button>
-        <button class="chip" id="vacuum-db" type="button">Vacuum database</button>
-      </div>
-      <p class="retention-status-msg" id="maintenance-status" role="status"></p>
-      <p class="settings-help"><strong>Restore steps:</strong> stop the app, run <code>python -m app.maintenance restore --input /path/to/backup.db --yes</code>, then start the app again. The live database is replaced only after the backup passes an integrity check.</p>
-    </section>
     {% endif %}
     <section class="settings-group" aria-labelledby="settings-session">
-      <h3 id="settings-session">Session</h3>
+      <h3 id="settings-session">Security</h3>
       {% if admin_name %}
       <p class="settings-session-user">Signed in as <strong>{{ admin_name }}</strong></p>
       <p class="settings-help">Sessions expire automatically after {{ session_ttl_hours }} hours.</p>
@@ -1526,13 +1571,12 @@
       <div class="settings-actions">
         <button class="chip" id="password-min-length-save" type="button">Save length</button>
       </div>
-      <button class="settings-link" id="sign-out-all" type="button">Sign out everywhere</button>
+      <button class="settings-link danger" id="sign-out-all" type="button">Sign out everywhere</button>
       <form class="signout" method="post" action="/logout">
         <button class="chip" type="submit">Sign out</button>
       </form>
       {% endif %}
     </section>
-  </div>
     </article>
   </section>
 {% endif %}
@@ -1554,7 +1598,18 @@
 
 <script nonce="{{ csp_nonce }}">
   const $ = (sel) => document.querySelector(sel);
+  const menu = $('.menu-toggle');
+  menu.addEventListener('click', () => {
+    menu.setAttribute('aria-expanded', String(menu.getAttribute('aria-expanded') !== 'true'));
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      menu.setAttribute('aria-expanded', 'false');
+      menu.focus();
+    }
+  });
   const PAGE = {{ page | tojson }};
+  let listenerPort = {{ honeypot_port | tojson }};
   const DEFAULT_DATE_FORMAT = {{ date_format | tojson }};
   const DEFAULT_RELATIVE_FORMAT = {{ relative_format | tojson }};
   const CAN_DELETE = {{ retention.admin_enabled | tojson }};
@@ -1639,7 +1694,6 @@
     if (statsEl && statsEl.dataset.ts) {
       statsEl.textContent = fmtRel(statsEl.dataset.ts);
       $('#stat-last-sub').textContent = fmtTs(statsEl.dataset.ts);
-      $('#hero-last').textContent = fmtRel(statsEl.dataset.ts);
     }
     $('#utc-clock').textContent = fmtTs(new Date().toISOString());
     const generatedAt = $('#generated-at');
@@ -1658,6 +1712,8 @@
     // now its own page. A same-page hash change does not rerun this script, so
     // watch for it as well.
     function redirectLegacySettings() {
+      if (location.hash === '#retention' && PAGE !== 'system') location.replace('/system#retention');
+      if (location.hash === '#sessions' && PAGE === 'activity') location.replace('/sessions');
       if (location.hash === '#settings' && PAGE !== 'settings') {
         location.replace('/settings');
       }
@@ -1759,10 +1815,7 @@
     return `Keeping events for ${dayLabel(days)}; ${eventLabel(olderThan)} older than that.`;
   }
 
-  // Mirror the server's window into the whole drawer: the off switch, the number
-  // field (which keeps the last real window so re-enabling is one save) and the
-  // link into the retention card, which the server renders.
-  function applyRetention(days, olderThan) {
+  function applyRetention(days) {
     activeRetentionDays = days;
     if (days > 0) lastRetentionDays = days;
     const off = $('#retention-off');
@@ -1772,13 +1825,6 @@
       input.value = days > 0 ? days : lastRetentionDays;
       input.disabled = days === 0;
     }
-    const link = $('#settings-retention-link');
-    if (link) {
-      link.hidden = days === 0;
-      if (days > 0 && olderThan !== undefined) {
-        link.textContent = `${eventLabel(olderThan)} older than ${dayLabel(days)}`;
-      }
-    }
   }
 
   async function loadRetention() {
@@ -1786,7 +1832,7 @@
       const res = await fetch('/api/retention', { cache: 'no-store' });
       if (!res.ok) throw new Error('retention fetch failed');
       const data = await res.json();
-      applyRetention(data.retention_days, data.older_than);
+      applyRetention(data.retention_days);
       retentionStatusMsg(data.enabled
         ? retentionSummary(data.retention_days, data.older_than)
         : 'Retention is off — all events are kept.');
@@ -1847,7 +1893,7 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ retention_days: days }),
       });
-      applyRetention(res.retention_days, res.older_than);
+      applyRetention(res.retention_days);
       retentionStatusMsg(res.retention_days > 0
         ? retentionSummary(res.retention_days, res.older_than)
         : 'Retention is off — all events are kept.', 'ok');
@@ -1886,7 +1932,7 @@
 
   function wireRetention() {
     // The server only renders these controls when an admin account exists.
-    if (!CAN_DELETE) return;
+    if (!CAN_DELETE || !$('#retention-save')) return;
     $('#retention-save')?.addEventListener('click', (e) => { e.stopPropagation(); saveRetention(); });
     $('#retention-purge')?.addEventListener('click', (e) => { e.stopPropagation(); purgeToRetention(); });
     $('#retention-days-input')?.addEventListener('keydown', (e) => {
@@ -2014,15 +2060,12 @@
     $('#stat-auth-total').textContent = s.auth_total.toLocaleString() + ' All-Time';
     $('#stat-last').textContent = fmtRel(s.last_seen);
     $('#stat-last-sub').textContent = s.last_seen ? fmtTs(s.last_seen) : 'No Attempts Recorded Yet';
-    $('#hero-last').textContent = fmtRel(s.last_seen);
     if (s.last_seen) {
       $('#stat-last').dataset.ts = s.last_seen;
       $('#stat-last-sub').dataset.ts = s.last_seen;
-      $('#hero-last').dataset.ts = s.last_seen;
     } else {
       $('#stat-last').dataset.ts = '';
       $('#stat-last-sub').dataset.ts = '';
-      $('#hero-last').dataset.ts = '';
     }
   }
 
@@ -2104,7 +2147,7 @@
       const res = await fetch('/api/stats', { cache: 'no-store' });
       if (res.status === 401) {
         // The session expired or was signed out elsewhere; ask for sign-in again.
-        window.location.assign('/login?next=' + encodeURIComponent(location.pathname));
+        window.location.assign('/login?next=' + encodeURIComponent(location.pathname + location.search));
         return;
       }
       if (!res.ok) throw new Error('stats fetch failed');
@@ -2119,7 +2162,7 @@
       renderActivityPager(s.events_total ?? 0);
       renderFeed(currentFeed);
       $('#pill').classList.remove('stale');
-      $('#pill-text').textContent = 'Live · Port ' + {{ honeypot_port | tojson }};
+      $('#pill-text').textContent = 'Live · Port ' + listenerPort;
     } catch (err) {
       $('#pill').classList.add('stale');
       $('#pill-text').textContent = 'Feed Stale';
@@ -2470,28 +2513,55 @@
   });
 
   // ---- Honeypot settings and maintenance ----
-  $('#honeypot-save')?.addEventListener('click', async () => {
-    const btn = $('#honeypot-save');
-    const status = $('#honeypot-status');
-    const setStatus = (text, kind) => { if (status) { status.textContent = text; status.className = 'retention-status-msg ' + (kind || ''); } };
+  async function saveConfiguration(section, data) {
+    const btn = $('#' + section + '-save');
+    const status = $('#' + section + '-status');
     btn.disabled = true;
+    status.className = 'retention-status-msg';
+    status.textContent = 'Saving…';
     try {
       const saved = await adminFetch('/api/honeypot-settings', {
-        method: 'PUT', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          port: Number($('#honeypot-port-input').value),
-          banner: $('#honeypot-banner-input').value,
-          min_events: Number($('#blocklist-min-events-input').value),
-          window_hours: Number($('#blocklist-window-hours-input').value),
-          max_ips: Number($('#blocklist-max-ips-input').value),
-        }),
+        method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
       });
-      setStatus(`Saved. Listening on port ${saved.port}.`, 'ok');
+      if (section === 'honeypot') {
+        listenerPort = saved.port;
+        $('#pill-text').textContent = 'Live · Port ' + listenerPort;
+      }
+      status.textContent = section === 'honeypot' ? `Saved. SSH port ${saved.port}.` : 'Blocklist configuration saved.';
+      status.classList.add('ok');
     } catch (err) {
-      setStatus(err.message || 'Could not save honeypot settings.', 'err');
+      status.textContent = err.message || 'Could not save changes.';
+      status.classList.add('err');
     } finally {
       btn.disabled = false;
     }
+  }
+
+  $('#honeypot-save')?.addEventListener('click', () => saveConfiguration('honeypot', {
+    port: Number($('#honeypot-port-input').value),
+    banner: $('#honeypot-banner-input').value,
+  }));
+  $('#blocklist-save')?.addEventListener('click', () => saveConfiguration('blocklist', {
+    min_events: Number($('#blocklist-min-events-input').value),
+    window_hours: Number($('#blocklist-window-hours-input').value),
+    max_ips: Number($('#blocklist-max-ips-input').value),
+  }));
+
+  async function changeManualBlock(ip, method) {
+    if (!ip || !window.confirm(method === 'POST' ? `Block ${ip}?` : `Remove manual block for ${ip}?`)) return;
+    try {
+      await adminFetch('/api/blocklist/' + encodeURIComponent(ip), { method });
+      window.location.reload();
+    } catch (err) {
+      window.alert(err.message || 'Could not update manual blocks.');
+    }
+  }
+  $('#manual-add')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    changeManualBlock(event.currentTarget.elements.ip.value.trim(), 'POST');
+  });
+  document.querySelectorAll('[data-unblock]').forEach(btn => {
+    btn.addEventListener('click', () => changeManualBlock(btn.dataset.unblock, 'DELETE'));
   });
 
   $('#integrity-check')?.addEventListener('click', async () => {

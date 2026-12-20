@@ -22,7 +22,7 @@ connection is holding the old file.
 
 The destructive commands (`purge`, `prune`, `cleanup`, `restore`) append a row to
 `admin_actions` with the actor `cli:<user>`, so a deletion run from cron shows
-up in the dashboard's Server group next to one made from the drawer.
+up in the System audit log alongside changes made from the dashboard.
 """
 
 from __future__ import annotations

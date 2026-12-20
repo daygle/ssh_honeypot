@@ -748,7 +748,7 @@ def record_admin_action(actor: str, action: str, detail: str = "") -> None:
 
 
 def recent_admin_actions(limit: int = 5) -> list[dict[str, str]]:
-    """Newest admin actions first, for the dashboard's Server group."""
+    """Newest admin actions first, for the System audit log."""
     rows = _connect().execute(
         "SELECT ts, actor, action, detail FROM admin_actions ORDER BY id DESC LIMIT ?",
         (max(1, limit),),
@@ -1176,6 +1176,10 @@ def blocklist_text() -> str:
     return "".join(
         f"{ip}\n" for ip, _seen in ordered if not _covered_by_allowlist(ip, allow)
     )
+
+
+def list_manual_blocks() -> list[str]:
+    return [row["ip"] for row in _connect().execute("SELECT ip FROM manual_blocks ORDER BY created_at DESC")]
 
 
 def is_manual_block(ip: str) -> bool:
@@ -2009,6 +2013,7 @@ def set_honeypot_settings(
     min_events: int,
     window_hours: int,
     max_ips: int,
+    group: str = "all",
 ) -> dict[str, Any]:
     """Persist honeypot and blocklist rules; returns the clamped values."""
     clean_banner = _clean_banner(banner)
@@ -2019,6 +2024,9 @@ def set_honeypot_settings(
         "blocklist_window_hours": str(min(87_600, max(0, int(window_hours)))),
         "blocklist_max_ips": str(min(100_000, max(1, int(max_ips)))),
     }
+    if group != "all":
+        prefix = {"listener": "honeypot_", "blocklist": "blocklist_"}[group]
+        values = {key: value for key, value in values.items() if key.startswith(prefix)}
     with _connect() as conn:
         conn.executemany(
             "INSERT INTO app_settings (key, value) VALUES (?, ?)"
@@ -2124,6 +2132,8 @@ def _parse_ts(value: str) -> datetime | None:
 
 
 def _finish_session(acc: dict[str, Any]) -> dict[str, Any]:
+    start, end = _parse_ts(acc["start"]), _parse_ts(acc["end"])
+    seconds = int((end - start).total_seconds()) if start and end else 0
     auth = acc["auth"]
     usernames = sorted(acc["usernames"])
     if auth >= 5 and len(usernames) >= 3:
@@ -2137,6 +2147,7 @@ def _finish_session(acc: dict[str, Any]) -> dict[str, Any]:
     return {
         "ip": acc["ip"],
         "start": acc["start"],
+        "duration": f"{seconds // 60}m {seconds % 60}s",
         "end": acc["end"],
         "events": acc["events"],
         "connections": acc["connections"],

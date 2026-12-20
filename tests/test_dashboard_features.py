@@ -56,7 +56,7 @@ def test_allowlist_excludes_feed_and_can_be_managed(admin_client):
     assert "8.8.8.8" not in admin_client.get("/ssh-blocklist.txt").text
     feed = admin_client.get("/feed").text
     assert "8.8.8.8" not in feed.split('id="feed-list"', 1)[1].split("</ul>", 1)[0]
-    assert "8.8.8.0/24" in feed
+    assert "8.8.8.0/24" in admin_client.get("/feed?tab=rules").text
     stats = admin_client.get("/api/stats").json()
     assert [row["ip"] for row in stats["feed_ips"]] == ["1.1.1.1"]
     assert "8.8.8.8" in [row["ip"] for row in stats["ips"]]
@@ -168,6 +168,7 @@ def test_cli_blocklist_uses_saved_threshold_and_limit(admin_client, capsys):
     db.record_event("connect", "8.8.8.8")
     assert maintenance.main(["blocklist"]) == 0
     assert capsys.readouterr().out == "8.8.8.8\n"
+    assert admin_client.get("/feed/export").text == "8.8.8.8\n"
 
 
 def test_trends_db_and_overview_page(admin_client):
@@ -196,7 +197,7 @@ def test_trends_db_and_overview_page(admin_client):
     assert "Last 30 Days" in month
 
 
-def test_attack_sessions_group_bursts_and_show_on_activity(admin_client):
+def test_attack_sessions_group_bursts_on_dedicated_page(admin_client):
     for i in range(3):
         _event_at("connect", "8.8.8.8", f"2026-03-01T10:0{i}:00Z")
     for i, user in enumerate(("root", "admin", "ubuntu", "test", "oracle")):
@@ -214,7 +215,10 @@ def test_attack_sessions_group_bursts_and_show_on_activity(admin_client):
     assert burst["kind"] == "Dictionary attack"
     assert "root" in burst["usernames"]
 
-    page = admin_client.get("/activity").text
+    assert 'id="sessions"' not in admin_client.get("/activity").text
+    page = admin_client.get("/sessions").text
+    assert burst["duration"] == "14m 0s"
+    assert burst["duration"] in page
     assert "Recent Attack Sessions" in page and "Dictionary attack" in page
 
 
@@ -222,7 +226,7 @@ def test_saved_filters_and_credential_drilldowns(admin_client):
     db.record_event("password", "8.8.8.8", username="root", detail="123456")
     db.record_event("password", "8.8.8.8", username="admin", detail="letmein")
 
-    credentials = admin_client.get("/credentials").text
+    credentials = admin_client.get("/credentials?tab=summary").text
     assert 'href="/credentials?username=root"' in credentials
     assert 'href="/credentials?credential=123456"' in credentials
     filtered = admin_client.get("/credentials", params={"username": "root"}).text
@@ -277,8 +281,9 @@ def test_honeypot_settings_backup_and_maintenance(admin_client, monkeypatch):
         assert admin_client.put("/api/honeypot-settings", json=bad_body, headers=_basic()).status_code == 400
 
     settings_page = admin_client.get("/settings").text
-    assert "Honeypot" in settings_page and "Backup &amp; Maintenance" in settings_page
-    assert "Download database" in settings_page and "maintenance restore" in settings_page
+    assert "Honeypot" in settings_page and "Backup &amp; Maintenance" not in settings_page
+    system = admin_client.get("/system").text
+    assert "Download database" in system and "maintenance restore" in system
 
     integrity = admin_client.get("/api/maintenance/integrity", headers=_basic())
     assert integrity.status_code == 200 and integrity.json()["ok"] is True
@@ -341,3 +346,14 @@ def test_incident_report_escapes_captured_markup(admin_client):
     assert "&lt;img&gt;" in report.text
     assert r"!\[link\](url)" in report.text
     assert admin_client.get("/ip/fe80::1%25eth0/report").status_code == 404
+
+def test_dashboard_configuration_groups_save_independently(admin_client, monkeypatch):
+    monkeypatch.setattr(config, "HONEYPOT_ENABLED", False)
+    url = "/api/honeypot-settings"
+    listener = {"port": 2224, "banner": "Example"}
+    thresholds = {"min_events": 7, "window_hours": 48, "max_ips": 20}
+    for values in (listener, thresholds, listener):
+        assert admin_client.patch(url, json=values, headers=_basic()).status_code == 200
+    assert db.honeypot_settings() == {**listener, **thresholds}
+    assert admin_client.patch(url, json={"port": 25}, headers=_basic()).status_code == 400
+    assert db.honeypot_settings() == {**listener, **thresholds}
