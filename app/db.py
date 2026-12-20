@@ -35,7 +35,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -139,12 +139,46 @@ def _schema_v5(conn: sqlite3.Connection) -> None:
 
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
+def _schema_v6(conn: sqlite3.Connection) -> None:
+    """Subnet blocks, allowlist entries and saved dashboard filters."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subnet_blocks (
+            cidr TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS allowlist (
+            value TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS saved_filters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            path TEXT NOT NULL,
+            query TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+# (version, description, apply) in ascending order. Versions are never reused,
+# reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
     (1, "baseline events and settings schema", _schema_v1),
     (2, "dashboard sessions and admin audit log", _schema_v2),
     (3, "remove events recorded with the unknown placeholder IP", _schema_v3),
     (4, "manual blocklist entries", _schema_v4),
     (5, "keyset paging indexes on time, IP and event type", _schema_v5),
+    (6, "subnet blocks, allowlist and saved filters", _schema_v6),
 )
 
 
@@ -975,20 +1009,189 @@ def get_credential_summary(limit: int = 5) -> dict[str, list[dict[str, Any]]]:
     return {"usernames": usernames, "passwords": passwords, "pairs": pairs}
 
 
-def blocklist_text() -> str:
-    """Unique source IPs plus manual blocks, one per line, most recent first."""
+def _allowlist_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parsed allowlist entries; invalid stored text is ignored."""
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for row in _connect().execute("SELECT value FROM allowlist"):
+        raw = str(row["value"]).strip()
+        try:
+            if "/" in raw:
+                networks.append(ipaddress.ip_network(raw, strict=False))
+            else:
+                address = ipaddress.ip_address(raw)
+                networks.append(ipaddress.ip_network(address))
+        except ValueError:
+            continue
+    return networks
+
+
+def _covered_by_allowlist(
+    value: str,
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] | None = None,
+) -> bool:
+    """True when an address or network is covered by (or overlaps) the allowlist."""
+    networks = _allowlist_networks() if networks is None else networks
+    text = str(value).strip()
+    if not text or not networks:
+        return False
+    try:
+        if "/" in text:
+            net = ipaddress.ip_network(text, strict=False)
+            return any(net.version == item.version and net.overlaps(item) for item in networks)
+        address = ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return any(item.version == address.version and address in item for item in networks)
+
+
+def normalise_allowlist_entry(raw: str) -> str | None:
+    """Return a canonical IP or CIDR for the allowlist, or None when invalid."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        if "/" in text:
+            return str(ipaddress.ip_network(text, strict=False))
+        address = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+    return str(address)
+
+
+def allowlist_entries() -> list[dict[str, str]]:
+    """Trusted scanner addresses or ranges, newest first."""
     rows = _connect().execute(
-        """
-        SELECT ip FROM (
-            SELECT ip, ts AS seen FROM events
-            UNION ALL
-            SELECT ip, created_at AS seen FROM manual_blocks
-        )
-        GROUP BY ip
-        ORDER BY MAX(seen) DESC, ip ASC
-        """
+        "SELECT value, created_at FROM allowlist ORDER BY created_at DESC, value ASC"
     ).fetchall()
-    return "".join(f"{r['ip']}\n" for r in rows)
+    return [dict(row) for row in rows]
+
+
+def add_allowlist_entry(value: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO allowlist (value, created_at) VALUES (?, ?)",
+            (value, now_iso()),
+        )
+        return bool(cur.rowcount)
+
+
+def remove_allowlist_entry(value: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM allowlist WHERE value = ?", (value,))
+        return bool(cur.rowcount)
+
+
+def is_allowlisted(ip: str) -> bool:
+    return _covered_by_allowlist(ip)
+
+
+def normalise_subnet_block(raw: str, prefix: int = 24) -> str | None:
+    """Canonical public IPv4 network for a subnet block, or None when invalid."""
+    try:
+        address = ipaddress.ip_address(str(raw or "").strip())
+    except ValueError:
+        return None
+    if address.version != 4 or not address.is_global:
+        return None
+    if not 8 <= prefix <= 32:
+        return None
+    network = ipaddress.ip_network(f"{address}/{prefix}", strict=False)
+    if not network.is_global:
+        return None
+    return str(network)
+
+
+def subnet_blocks() -> list[dict[str, str]]:
+    rows = _connect().execute(
+        "SELECT cidr, created_at FROM subnet_blocks ORDER BY created_at DESC, cidr ASC"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_subnet_block(cidr: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO subnet_blocks (cidr, created_at) VALUES (?, ?)",
+            (cidr, now_iso()),
+        )
+        return bool(cur.rowcount)
+
+
+def remove_subnet_block(cidr: str) -> bool:
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM subnet_blocks WHERE cidr = ?", (cidr,))
+        return bool(cur.rowcount)
+
+
+def is_subnet_blocked(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for row in subnet_blocks():
+        try:
+            if address in ipaddress.ip_network(row["cidr"], strict=False):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def list_saved_filters() -> list[dict[str, Any]]:
+    rows = _connect().execute(
+        "SELECT id, name, path, query, created_at FROM saved_filters ORDER BY id DESC LIMIT 100"
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_saved_filter(name: str, path: str, query: str) -> int | None:
+    clean_name = _clip(str(name or "").strip())
+    if not clean_name:
+        return None
+    clean_query = str(query or "").lstrip("?")
+    if len(clean_query) > 2000:
+        clean_query = clean_query[:2000]
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO saved_filters (name, path, query, created_at) VALUES (?, ?, ?, ?)",
+            (clean_name, path, clean_query, now_iso()),
+        )
+        conn.execute(
+            "DELETE FROM saved_filters WHERE id NOT IN "
+            "(SELECT id FROM saved_filters ORDER BY id DESC LIMIT 100)"
+        )
+        return int(cur.lastrowid)
+
+
+def delete_saved_filter(filter_id: int) -> bool:
+    with _connect() as conn:
+        cur = conn.execute("DELETE FROM saved_filters WHERE id = ?", (filter_id,))
+        return bool(cur.rowcount)
+
+
+def blocklist_text() -> str:
+    """Unique source IPs plus manual and subnet blocks, minus allowlisted ones."""
+    conn = _connect()
+    allow = _allowlist_networks()
+    entries: dict[str, str] = {}
+    for row in conn.execute(
+        "SELECT ip, MAX(ts) AS seen FROM events GROUP BY ip"
+    ):
+        entries[row["ip"]] = row["seen"] or ""
+    for row in conn.execute("SELECT ip, created_at FROM manual_blocks"):
+        value = row["ip"]
+        if row["created_at"] > entries.get(value, ""):
+            entries[value] = row["created_at"]
+    for row in conn.execute("SELECT cidr, created_at FROM subnet_blocks"):
+        value = row["cidr"]
+        if row["created_at"] > entries.get(value, ""):
+            entries[value] = row["created_at"]
+    # Sort by seen timestamp descending, then address ascending.
+    ordered = sorted(entries.items(), key=lambda item: item[0])
+    ordered.sort(key=lambda item: item[1], reverse=True)
+    return "".join(
+        f"{ip}\n" for ip, _seen in ordered if not _covered_by_allowlist(ip, allow)
+    )
 
 
 def manual_block_ips() -> set[str]:
@@ -1135,6 +1338,7 @@ def blocklist_rows(
         else "1970-01-01T00:00:00Z"
     )
     conn = _connect()
+    allow = _allowlist_networks()
     rows = conn.execute(
         """
         SELECT ip,
@@ -1142,15 +1346,25 @@ def blocklist_rows(
                SUM(event IN ('password', 'pubkey')) AS auth_attempts,
                MAX(ts) AS last_seen
         FROM events
-        WHERE ts >= ? AND ip NOT IN (SELECT ip FROM manual_blocks)
+        WHERE ts >= ?
+          AND ip NOT IN (SELECT ip FROM manual_blocks)
+          AND ip NOT IN (SELECT value FROM allowlist)
         GROUP BY ip
         HAVING COUNT(*) >= ?
         ORDER BY events DESC, last_seen DESC
-        LIMIT ?
         """,
-        (cutoff, max(1, min_events), max(1, limit)),
+        (cutoff, max(1, min_events)),
     )
-    merged = {row["ip"]: dict(row) for row in rows}
+    # Filter allowlisted CIDR ranges before the automatic-entry cap so trusted
+    # scanners cannot use up the limit and hide real offenders.
+    merged: dict[str, dict[str, Any]] = {}
+    auto_limit = max(1, limit)
+    for row in rows:
+        if _covered_by_allowlist(row["ip"], allow):
+            continue
+        merged[row["ip"]] = dict(row)
+        if len(merged) >= auto_limit:
+            break
     manual_stats = {
         row["ip"]: dict(row)
         for row in conn.execute(
@@ -1178,6 +1392,18 @@ def blocklist_rows(
             }
         else:
             merged[manual["ip"]] = stats
+    for subnet in conn.execute("SELECT cidr, created_at FROM subnet_blocks"):
+        merged[subnet["cidr"]] = {
+            "ip": subnet["cidr"],
+            "events": 0,
+            "auth_attempts": 0,
+            "last_seen": subnet["created_at"],
+            "manual": True,
+            "subnet": True,
+        }
+    merged = {
+        ip: row for ip, row in merged.items() if not _covered_by_allowlist(ip, allow)
+    }
     ordered = sorted(
         merged.values(),
         key=lambda row: (row["events"], row["last_seen"] or ""),
@@ -1425,6 +1651,24 @@ def delete_event(event_id: int) -> bool:
     with _connect() as conn:
         cur = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
         return bool(cur.rowcount)
+
+
+def delete_events_by_ids(ids: list[int]) -> int:
+    """Delete selected event ids in chunks; returns how many rows were removed."""
+    clean = sorted({int(i) for i in ids if isinstance(i, int) and not isinstance(i, bool)})
+    if not clean:
+        return 0
+    removed = 0
+    with _connect() as conn:
+        for start in range(0, len(clean), 500):
+            chunk = clean[start:start + 500]
+            placeholders = ", ".join("?" * len(chunk))
+            cur = conn.execute(
+                f"DELETE FROM events WHERE id IN ({placeholders})",  # nosec B608  # noqa: S608
+                chunk,
+            )
+            removed += int(cur.rowcount)
+    return removed
 
 
 def delete_events_for_ips(ips: list[str]) -> int:
@@ -1710,3 +1954,290 @@ def vacuum() -> None:
         conn.execute("VACUUM")
     finally:
         conn.close()
+
+
+def integrity_check() -> str:
+    """Run SQLite's quick integrity check; 'ok' means the file is healthy."""
+    row = _connect().execute("PRAGMA integrity_check").fetchone()
+    return str(row[0]) if row else "unknown"
+
+
+def get_status_counts() -> dict[str, Any]:
+    """Small aggregate snapshot for status and Prometheus endpoints."""
+    row = _connect().execute(
+        """
+        SELECT COUNT(*) AS events_total,
+               COALESCE(SUM(event IN ('password', 'pubkey')), 0) AS auth_total,
+               COUNT(DISTINCT ip) AS unique_ips,
+               MAX(ts) AS last_seen
+        FROM events
+        """
+    ).fetchone()
+    return dict(row) if row else {
+        "events_total": 0, "auth_total": 0, "unique_ips": 0, "last_seen": None
+    }
+
+
+# Runtime settings ----------------------------------------------------------
+
+def _app_setting(key: str) -> str | None:
+    row = _connect().execute(
+        "SELECT value FROM app_settings WHERE key = ?", (key,)
+    ).fetchone()
+    return row["value"] if row and row["value"] else None
+
+
+def _set_app_setting(key: str, value: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def _clamped_int_setting(key: str, default: int, low: int, high: int) -> int:
+    raw = _app_setting(key)
+    if raw is None:
+        return min(high, max(low, int(default)))
+    try:
+        value = int(raw)
+    except ValueError:
+        value = int(default)
+    return min(high, max(low, value))
+
+
+def _clean_banner(value: str) -> str:
+    """Collapse banner whitespace without changing the text on every read."""
+    return " ".join(str(value or "").split())[:MAX_FIELD_LEN]
+
+
+def honeypot_settings() -> dict[str, Any]:
+    """Effective honeypot and blocklist rules, saved settings override env."""
+    banner = _clean_banner(_app_setting("honeypot_banner") or config.HONEYPOT_BANNER)
+    return {
+        # Port 0 is allowed for an OS-assigned test listener; the settings API
+        # still rejects 0 when saving a port.
+        "port": _clamped_int_setting("honeypot_port", config.HONEYPOT_PORT, 0, 65535),
+        "banner": banner,
+        "min_events": _clamped_int_setting(
+            "blocklist_min_events", config.BLOCKLIST_MIN_EVENTS, 1, 100_000
+        ),
+        "window_hours": _clamped_int_setting(
+            "blocklist_window_hours", config.BLOCKLIST_WINDOW_HOURS, 0, 87_600
+        ),
+        "max_ips": _clamped_int_setting(
+            "blocklist_max_ips", config.BLOCKLIST_MAX_IPS, 1, 100_000
+        ),
+    }
+
+
+def set_honeypot_settings(
+    *,
+    port: int,
+    banner: str,
+    min_events: int,
+    window_hours: int,
+    max_ips: int,
+) -> dict[str, Any]:
+    """Persist honeypot and blocklist rules; returns the clamped values."""
+    clean_banner = _clean_banner(banner)
+    values = {
+        "honeypot_port": str(min(65535, max(1, int(port)))),
+        "honeypot_banner": clean_banner or config.HONEYPOT_BANNER,
+        "blocklist_min_events": str(min(100_000, max(1, int(min_events)))),
+        "blocklist_window_hours": str(min(87_600, max(0, int(window_hours)))),
+        "blocklist_max_ips": str(min(100_000, max(1, int(max_ips)))),
+    }
+    with _connect() as conn:
+        conn.executemany(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            values.items(),
+        )
+    return honeypot_settings()
+
+
+# Trends --------------------------------------------------------------------
+
+def _daily_counts(
+    conn: sqlite3.Connection, start: str, end: str, auth_only: bool = False
+) -> dict[str, int]:
+    if auth_only:
+        sql = (
+            "SELECT substr(ts, 1, 10) AS day, COUNT(*) AS c FROM events "
+            "WHERE ts >= ? AND ts < ? AND event IN ('password', 'pubkey') GROUP BY day"
+        )
+    else:
+        sql = (
+            "SELECT substr(ts, 1, 10) AS day, COUNT(*) AS c FROM events "
+            "WHERE ts >= ? AND ts < ? GROUP BY day"
+        )
+    return {row["day"]: int(row["c"]) for row in conn.execute(sql, (start, end))}
+
+
+def _new_ip_counts(conn: sqlite3.Connection, start: str, end: str) -> dict[str, int]:
+    rows = conn.execute(
+        """
+        SELECT substr(first_ts, 1, 10) AS day, COUNT(*) AS c FROM (
+            SELECT ip, MIN(ts) AS first_ts FROM events GROUP BY ip
+        ) WHERE first_ts >= ? AND first_ts < ? GROUP BY day
+        """,
+        (start, end),
+    )
+    return {row["day"]: int(row["c"]) for row in rows}
+
+
+def _change_pct(current: int, previous: int) -> int | None:
+    if previous <= 0:
+        return None
+    return round((current - previous) * 100 / previous)
+
+
+def get_trends(days: int = 7) -> dict[str, Any]:
+    """Daily event, new-IP and credential counts with a prior-period compare."""
+    days = days if days in (7, 30) else 7
+    today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    current_start_dt = today - timedelta(days=days - 1)
+    current_end_dt = today + timedelta(days=1)
+    previous_start_dt = current_start_dt - timedelta(days=days)
+    current_start = _fmt(current_start_dt)
+    current_end = _fmt(current_end_dt)
+    previous_start = _fmt(previous_start_dt)
+    previous_end = current_start
+    conn = _connect()
+    cur_events = _daily_counts(conn, current_start, current_end)
+    cur_ips = _new_ip_counts(conn, current_start, current_end)
+    cur_auth = _daily_counts(conn, current_start, current_end, auth_only=True)
+    prev_events = _daily_counts(conn, previous_start, previous_end)
+    prev_ips = _new_ip_counts(conn, previous_start, previous_end)
+    prev_auth = _daily_counts(conn, previous_start, previous_end, auth_only=True)
+    series: list[dict[str, Any]] = []
+    for offset in range(days):
+        day = current_start_dt + timedelta(days=offset)
+        key = day.strftime("%Y-%m-%d")
+        series.append(
+            {
+                "date": key,
+                "label": day.strftime("%m-%d"),
+                "events": cur_events.get(key, 0),
+                "new_ips": cur_ips.get(key, 0),
+                "auth": cur_auth.get(key, 0),
+            }
+        )
+    cur = {
+        "events": sum(cur_events.values()),
+        "new_ips": sum(cur_ips.values()),
+        "auth": sum(cur_auth.values()),
+    }
+    prev = {
+        "events": sum(prev_events.values()),
+        "new_ips": sum(prev_ips.values()),
+        "auth": sum(prev_auth.values()),
+    }
+    return {
+        "days": days,
+        "series": series,
+        "current": cur,
+        "previous": prev,
+        "changes": {key: _change_pct(cur[key], prev[key]) for key in cur},
+    }
+
+
+# Attack sessions -----------------------------------------------------------
+
+def _parse_ts(value: str) -> datetime | None:
+    try:
+        return datetime.strptime(value, TS_FORMAT).replace(tzinfo=UTC)
+    except (TypeError, ValueError):
+        return None
+
+
+def _finish_session(acc: dict[str, Any]) -> dict[str, Any]:
+    auth = acc["auth"]
+    usernames = sorted(acc["usernames"])
+    if auth >= 5 and len(usernames) >= 3:
+        kind = "Dictionary attack"
+    elif auth >= 3:
+        kind = "Repeated retries"
+    elif acc["connections"] and auth:
+        kind = "Multi-step probe"
+    else:
+        kind = "Probe"
+    return {
+        "ip": acc["ip"],
+        "start": acc["start"],
+        "end": acc["end"],
+        "events": acc["events"],
+        "connections": acc["connections"],
+        "auth_attempts": auth,
+        "username_count": len(usernames),
+        "usernames": usernames[:4],
+        "credentials": sorted(acc["credentials"])[:3],
+        "banners": sorted(acc["banners"])[:2],
+        "kind": kind,
+    }
+
+
+def get_attack_sessions(
+    limit: int = 15,
+    gap_minutes: int = 10,
+    max_events: int = 3000,
+) -> list[dict[str, Any]]:
+    """Group recent events into bursts per IP for quick pattern reading."""
+    rows = _connect().execute(
+        """
+        SELECT id, ts, ip, event, username, detail, client_version
+        FROM events ORDER BY id DESC LIMIT ?
+        """,
+        (max(100, max_events),),
+    ).fetchall()
+    events = [dict(row) for row in rows]
+    events.sort(key=lambda row: (row["ip"], row["ts"], row["id"]))
+    gap_seconds = max(60, gap_minutes * 60)
+    sessions: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    current_dt: datetime | None = None
+    for event in events:
+        dt = _parse_ts(event["ts"])
+        if dt is None:
+            continue
+        new_burst = (
+            current is None
+            or current["ip"] != event["ip"]
+            or current_dt is None
+            or (dt - current_dt).total_seconds() > gap_seconds
+        )
+        if new_burst:
+            if current is not None:
+                sessions.append(_finish_session(current))
+            current = {
+                "ip": event["ip"],
+                "start": event["ts"],
+                "end": event["ts"],
+                "events": 0,
+                "connections": 0,
+                "auth": 0,
+                "usernames": set(),
+                "credentials": set(),
+                "banners": set(),
+            }
+        if current is None:
+            continue
+        current["end"] = event["ts"]
+        current["events"] += 1
+        if event["event"] == "connect":
+            current["connections"] += 1
+        if event["event"] in ("password", "pubkey"):
+            current["auth"] += 1
+        if event["username"]:
+            current["usernames"].add(event["username"])
+        if event["detail"]:
+            current["credentials"].add(event["detail"])
+        if event["client_version"]:
+            current["banners"].add(event["client_version"])
+        current_dt = dt
+    if current is not None:
+        sessions.append(_finish_session(current))
+    sessions.sort(key=lambda row: (row["end"], row["start"]), reverse=True)
+    return sessions[: max(1, limit)]

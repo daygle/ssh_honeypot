@@ -1197,3 +1197,182 @@ def test_sort_controls_pager_and_summary_on_a_phone(dashboard):
         finally:
             context.close()
             browser.close()
+
+
+def test_new_dashboard_controls_work_in_browser(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for _ in range(8):
+        _insert_event(
+            "2026-03-05T12:00:00Z", "8.8.4.70", "password", "drilluser", "drillpw"
+        )
+    _insert_event("2026-03-05T12:01:00Z", "8.8.4.70", "connect")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": 1280, "height": 900}, timezone_id="UTC", accept_downloads=True
+        )
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            page.on("dialog", lambda dialog: dialog.accept())
+            _sign_in(page, dashboard, errors)
+
+            # Trends toggle on the overview.
+            page.goto(dashboard + "/", wait_until="load")
+            trends = page.locator("#trends")
+            assert trends.is_visible()
+            assert trends.locator(".trend-card").count() == 3
+            assert trends.locator(".trend-card").first.locator(".bar").count() == 7
+            trends.locator('a:has-text("30 days")').click()
+            page.wait_for_url(re.compile(r"trend=30"))
+            assert page.locator("#trends .trend-card").first.locator(".bar").count() == 30
+
+            # Credential summary drill-down link filters the table.
+            page.goto(dashboard + "/credentials", wait_until="load")
+            page.locator('#top-usernames a.cred-drill:has-text("drilluser")').first.click()
+            page.wait_for_url(re.compile(r"/credentials\?username=drilluser"))
+            assert "drillpw" in page.locator("#credential-body").inner_text()
+            assert "8 attempts matched" in page.locator("#credentials .panel-head .hint").inner_text()
+
+            # Save and delete a filter.
+            page.fill("#credentials-save-filter-name", "Drill filter")
+            with page.expect_navigation(wait_until="load"):
+                page.click('button[data-save-filter="credentials"]')
+            chip = page.locator('#credentials-saved-filters .saved-chip:has-text("Drill filter")')
+            assert chip.is_visible()
+            assert "username=drilluser" in chip.locator("a").get_attribute("href")
+            chip.locator(".saved-del").click()
+            chip.wait_for(state="detached")
+
+            # Bulk select, block and delete on Activity.
+            page.goto(dashboard + "/activity?ip=8.8.4.70", wait_until="load")
+            assert page.locator("#recent-body tr:not(.empty-row)").count() == 9
+            page.locator(".bulk-check").first.check()
+            assert page.locator("#bulk-bar").is_visible()
+            assert "1 selected" in page.locator("#bulk-count").inner_text()
+            with page.expect_navigation(wait_until="load"):
+                page.click("#bulk-block")
+            page.goto(dashboard + "/ip/8.8.4.70", wait_until="load")
+            assert "Manually blocked" in page.locator("#ip-block-status").inner_text()
+
+            page.goto(dashboard + "/activity?ip=8.8.4.70", wait_until="load")
+            page.check("#bulk-all")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#bulk-delete")
+            assert page.locator("#recent-body .empty-row").count() == 1
+
+            # Allowlist and subnet block controls on the IP page and feed.
+            page.goto(dashboard + "/ip/8.8.4.70", wait_until="load")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-allow-btn")
+            assert "Allowlisted" in page.locator("#ip-block-status").inner_text()
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-allow-btn")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-block-btn")
+            with page.expect_navigation(wait_until="load"):
+                page.click("#ip-subnet-btn")
+            assert "Blocked by subnet" in page.locator("#ip-block-status").inner_text()
+            page.goto(dashboard + "/feed", wait_until="load")
+            assert "8.8.4.0/24" in page.locator("#subnet-block-list").inner_text()
+            with page.expect_navigation(wait_until="load"):
+                page.locator('.subnet-remove[data-cidr="8.8.4.0/24"]').click()
+            assert "8.8.4.0/24" not in page.locator("#subnet-block-list").inner_text()
+
+            # Incident report downloads as a Markdown attachment.
+            page.goto(dashboard + "/ip/8.8.4.70", wait_until="load")
+            with page.expect_download() as report_download:
+                page.locator('a[href$="/report"]').click()
+            report = Path(report_download.value.path()).read_text()
+            assert report.startswith("# Incident report: 8.8.4.70")
+
+            # Honeypot settings save from the Settings page.
+            page.goto(dashboard + "/settings", wait_until="load")
+            page.fill("#honeypot-port-input", "2223")
+            page.click("#honeypot-save")
+            page.wait_for_selector("#honeypot-status.ok")
+            assert "port 2223" in page.locator("#honeypot-status").inner_text()
+            page.fill("#honeypot-port-input", "22")
+            page.click("#honeypot-save")
+            page.wait_for_selector("#honeypot-status.ok")
+
+            # Backup downloads a SQLite file; integrity and vacuum report status.
+            with page.expect_download() as backup_download:
+                page.click("#backup-download")
+            backup = Path(backup_download.value.path()).read_bytes()
+            assert backup.startswith(b"SQLite format 3")
+            page.click("#integrity-check")
+            page.wait_for_selector("#maintenance-status.ok")
+            assert "ok" in page.locator("#maintenance-status").inner_text().lower()
+            page.click("#vacuum-db")
+            page.wait_for_selector("#maintenance-status:has-text('Vacuum finished')")
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()
+
+
+def test_new_dashboard_controls_fit_on_a_phone(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    for _ in range(3):
+        _insert_event(
+            "2026-03-05T13:00:00Z", "8.8.4.72", "password", "phoneuser", "phonepw"
+        )
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(
+            viewport={"width": 390, "height": 844}, timezone_id="UTC", accept_downloads=True
+        )
+        try:
+            page = context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda exc: errors.append(str(exc)))
+            _sign_in(page, dashboard, errors)
+
+            # New panels stay inside the phone viewport on every page.
+            for path in (
+                "/?trend=30",
+                "/activity?ip=8.8.4.72",
+                "/credentials",
+                "/feed",
+                "/ip/8.8.4.72",
+                "/settings",
+            ):
+                page.goto(dashboard + path, wait_until="load")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= window.innerWidth + 1"
+                ), path
+
+            # The table header is hidden on phones, so Select all lives in the panel head.
+            page.goto(dashboard + "/activity?ip=8.8.4.72", wait_until="load")
+            select_all = page.locator("#bulk-select-all")
+            assert select_all.is_visible()
+            select_all.click()
+            assert page.locator("#bulk-count").inner_text().strip() == "3 selected"
+            assert select_all.inner_text().strip() == "Clear selection"
+            assert page.locator(".bulk-check:checked").count() == 3
+            select_all.click()
+            assert page.locator("#bulk-bar").is_hidden()
+            assert select_all.inner_text().strip() == "Select all"
+
+            # Honeypot rows stack their labels above the controls on phones.
+            page.goto(dashboard + "/settings", wait_until="load")
+            rows = page.evaluate(
+                """() => [...document.querySelectorAll(
+                    '.settings-group[aria-labelledby="settings-honeypot"] .settings-inline'
+                )].map((row) => {
+                    const label = row.querySelector('label').getBoundingClientRect();
+                    const controls = row.querySelector('.settings-inline-controls').getBoundingClientRect();
+                    return label.bottom <= controls.top + 1;
+                })"""
+            )
+            assert len(rows) == 3 and all(rows)
+            assert errors == []
+        finally:
+            context.close()
+            browser.close()

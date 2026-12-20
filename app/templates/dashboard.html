@@ -337,6 +337,35 @@
   }
   .offenders .empty { color: var(--dim); grid-template-columns: 1fr; font-size: .88rem; }
 
+  /* ---------- trends, sessions, bulk actions ---------- */
+  .trend-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.1rem; }
+  .trend-card { border: 1px solid var(--line-soft); border-radius: 10px; padding: .8rem; min-width: 0; }
+  .trend-card h3 { margin: 0 0 .25rem; font-family: var(--mono); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); }
+  .trend-total { font-family: var(--mono); font-size: 1.15rem; color: var(--text); }
+  .trend-compare { font-size: .74rem; color: var(--muted); margin: .15rem 0 .55rem; }
+  .trend-bars { display: flex; align-items: flex-end; gap: 3px; height: 72px; }
+  .trend-bars .bar { flex: 1 1 0; min-height: 3px; background: var(--sky); border-radius: 3px 3px 0 0; opacity: .8; }
+  .trend-axis { display: flex; justify-content: space-between; margin-top: .3rem; font-family: var(--mono); font-size: .62rem; color: var(--dim); }
+  .session-list { display: grid; gap: .55rem; }
+  .session-card { border: 1px solid var(--line-soft); border-radius: 10px; padding: .65rem .8rem; background: rgba(7, 11, 18, .35); }
+  .session-top { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+  .session-meta { color: var(--muted); font-size: .76rem; margin-top: .18rem; }
+  .session-samples { color: var(--dim); font-family: var(--mono); font-size: .72rem; margin-top: .18rem; overflow-wrap: anywhere; }
+  .bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: 0 0 .8rem; padding: .5rem .7rem; border: 1px solid var(--line-soft); border-radius: 9px; background: rgba(76, 194, 255, .06); font-size: .8rem; }
+  .bulk-bar[hidden] { display: none; }
+  .bulk-check, #bulk-all { accent-color: var(--sky); cursor: pointer; }
+  .saved-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin: 0 0 .9rem; font-size: .78rem; }
+  .saved-chip { display: inline-flex; align-items: center; gap: .2rem; }
+  .saved-filters input { padding: .35rem .45rem; color: var(--text); background: rgba(7, 11, 18, .7); border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: .76rem; }
+  .cred-drill { display: contents; color: inherit; text-decoration: none; }
+  .cred-drill:hover .value { color: var(--sky); }
+  .feed-rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  .rule-list { list-style: none; margin: .45rem 0; padding: 0; font-size: .78rem; }
+  .rule-list li { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .25rem 0; border-top: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+  .rule-list li:first-child { border-top: 0; }
+  .rule-add { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+  .rule-add input { padding: .38rem .45rem; color: var(--text); background: rgba(7, 11, 18, .7); border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: .76rem; min-width: 0; flex: 1 1 8rem; }
+
   /* ---------- credential summary ---------- */
   .cred-summary {
     display: grid;
@@ -435,6 +464,7 @@
     transition: border-color .15s ease, color .15s ease;
   }
   .chip:hover { border-color: rgba(76, 194, 255, .5); color: var(--text); }
+  .phone-only { display: none; }
   .feed {
     margin: 0; padding: 0; list-style: none;
     max-height: 340px; overflow-y: auto;
@@ -580,6 +610,15 @@
     .feed li { flex-wrap: wrap; gap: .25rem .75rem; padding: .6rem .85rem; }
     .feed .ip { min-width: 0; flex: 1 1 auto; }
     .cred-summary { grid-template-columns: 1fr; gap: 1rem; }
+    .trend-grid, .feed-rules { grid-template-columns: 1fr; }
+    .phone-only { display: inline-flex; }
+    /* Long helper text squeezed these labels into two lines on phones. */
+    .settings-group[aria-labelledby="settings-honeypot"] .settings-inline {
+      flex-direction: column; align-items: flex-start; gap: .35rem;
+    }
+    .settings-group[aria-labelledby="settings-honeypot"] .settings-inline-controls {
+      width: 100%; flex-wrap: wrap;
+    }
     /* Table headers are hidden on phones, so sort controls move into the form. */
     .filter-field.phone-sort { display: block; }
     .feed .meta { flex-basis: 100%; margin-left: 0; text-align: left; }
@@ -705,6 +744,39 @@
 <th><a class="sort-link{% if sort == key %} active{% endif %}" href="{{ links[key] }}">{{ label }}{% if sort == key %} <span aria-hidden="true">{{ '↓' if direction == 'desc' else '↑' }}</span>{% endif %}</a></th>
 {% endmacro %}
 
+{% macro saved_filters_bar(action, saved_filters, admin) %}
+<div class="saved-filters" id="{{ action[1:] }}-saved-filters">
+  <span class="hint">Saved filters:</span>
+  {% for f in saved_filters if f.path == action %}
+  <span class="saved-chip"><a class="chip" href="{{ f.path }}{% if f.query %}?{{ f.query }}{% endif %}">{{ f.name }}</a>{% if admin %}<button class="chip saved-del" type="button" data-id="{{ f.id }}" aria-label="Delete saved filter {{ f.name }}">×</button>{% endif %}</span>
+  {% else %}
+  <span class="dimmed">none</span>
+  {% endfor %}
+  {% if admin %}
+  <input id="{{ action[1:] }}-save-filter-name" type="text" maxlength="80" placeholder="Name this filter" aria-label="Saved filter name">
+  <button class="chip" type="button" data-save-filter="{{ action[1:] }}">Save current filter</button>
+  <span class="saved-status hint" data-saved-status="{{ action[1:] }}" role="status"></span>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro trend_chart(title, metric, trends) %}
+{% set vals = trends.series | map(attribute=metric) | list %}
+{% set max_val = (vals | max) if vals else 0 %}
+{% set change = trends.changes[metric] %}
+<div class="trend-card">
+  <h3>{{ title }}</h3>
+  <div class="trend-total">{{ trends.current[metric] }}</div>
+  <div class="trend-compare">Prior {{ trends.days }} days: {{ trends.previous[metric] }} · {% if change is none %}no prior data{% elif change > 0 %}+{{ change }}%{% else %}{{ change }}%{% endif %}</div>
+  <div class="trend-bars">
+    {% for point in trends.series %}
+    <div class="bar" title="{{ point.date }}: {{ point[metric] }}" style="height: {{ (point[metric] * 100 / max_val) | round(1) if (max_val and point[metric]) else 3 }}%"></div>
+    {% endfor %}
+  </div>
+  <div class="trend-axis"><span>{{ trends.series[0].label }}</span><span>{{ trends.series[-1].label }}</span></div>
+</div>
+{% endmacro %}
+
 <main>{% if page == 'overview' %}
   <section class="hero wrap">
     <span class="eyebrow">
@@ -789,6 +861,25 @@
     </article>
     {% endif %}
 
+    {% if trends %}
+    <article class="panel" id="trends">
+      <div class="panel-head">
+        <h2>Attack Trends</h2>
+        <span class="hint">Last {{ trends.days }} Days · Compare With Prior {{ trends.days }} Days</span>
+        <span class="spacer"></span>
+        <div class="head-actions">
+          <a class="chip{% if trend_days == 7 %} active{% endif %}" href="/?trend=7">7 days</a>
+          <a class="chip{% if trend_days == 30 %} active{% endif %}" href="/?trend=30">30 days</a>
+        </div>
+      </div>
+      <div class="trend-grid">
+        {{ trend_chart('Events', 'events', trends) }}
+        {{ trend_chart('New IPs', 'new_ips', trends) }}
+        {{ trend_chart('Credential Attempts', 'auth', trends) }}
+      </div>
+    </article>
+    {% endif %}
+
     <div class="grid-two">
       <article class="panel">
         <div class="panel-head">
@@ -845,14 +936,25 @@
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="{{ activity_export }}">Export CSV</a>
+          {% if retention.admin_enabled %}<button class="chip phone-only" id="bulk-select-all" type="button">Select all</button>{% endif %}
           {% if retention.admin_enabled %}<button class="chip" id="purge-all" type="button">Delete All Records</button>{% endif %}
         </div>
       </div>
       {{ filter_form('/activity', activity_filters, activity_methods, activity_errors, activity_export, page_sizes, activity_sort, activity_dir, activity_per_page) }}
+      {{ saved_filters_bar('/activity', saved_filters, retention.admin_enabled) }}
+      {% if retention.admin_enabled %}
+      <div class="bulk-bar" id="bulk-bar" hidden>
+        <span id="bulk-count">0 selected</span>
+        <button class="chip" id="bulk-delete" type="button">Delete selected</button>
+        <button class="chip" id="bulk-block" type="button">Block selected IPs</button>
+        <button class="chip" id="bulk-clear" type="button">Clear</button>
+      </div>
+      {% endif %}
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
+              {% if retention.admin_enabled %}<th><input type="checkbox" id="bulk-all" aria-label="Select all events on this page"></th>{% endif %}
               {{ sort_th('Time', 'time', activity_sort, activity_dir, activity_sort_links) }}
               {{ sort_th('Source IP', 'ip', activity_sort, activity_dir, activity_sort_links) }}
               <th>Port</th>
@@ -866,6 +968,7 @@
           <tbody id="recent-body">
             {% for e in activity %}
             <tr>
+              {% if retention.admin_enabled %}<td class="mono dimmed" data-label="Select"><input class="bulk-check" type="checkbox" value="{{ e.id }}" data-ip="{{ e.ip }}" aria-label="Select event {{ e.id }}"></td>{% endif %}
               <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
               <td class="mono" data-label="IP"><a class="ip-link" href="/ip/{{ e.ip | urlencode }}">{{ e.ip }}</a></td>
               <td class="mono dimmed" data-label="Port">{{ e.ip_port if e.ip_port is not none else '-' }}</td>
@@ -878,7 +981,7 @@
               </td>{% endif %}
             </tr>
             {% else %}
-            <tr class="empty-row"><td colspan="{{ 8 if retention.admin_enabled else 7 }}">{% if activity_filtered %}No events match these filters.{% else %}No attempts recorded yet - the honeypot is listening.{% endif %}</td></tr>
+            <tr class="empty-row"><td colspan="{{ 9 if retention.admin_enabled else 7 }}">{% if activity_filtered %}No events match these filters.{% else %}No attempts recorded yet - the honeypot is listening.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
@@ -887,6 +990,28 @@
         {% if activity_prev %}<a class="chip" href="{{ activity_prev }}">← Newer</a>{% endif %}
         <span>Page {{ activity_page }} of {{ activity_pages }}</span>
         {% if activity_next %}<a class="chip" href="{{ activity_next }}">Older →</a>{% endif %}
+      </div>
+    </article>
+    <article class="panel" id="sessions">
+      <div class="panel-head">
+        <h2>Recent Attack Sessions</h2>
+        <span class="hint">Bursts From One IP · 10-Minute Gap</span>
+      </div>
+      <div class="session-list">
+        {% for s in sessions %}
+        <div class="session-card">
+          <div class="session-top">
+            <a class="ip-link mono" href="/ip/{{ s.ip | urlencode }}">{{ s.ip }}</a>
+            <span class="badge">{{ s.kind }}</span>
+          </div>
+          <div class="session-meta">{{ s.events }} event{{ 's' if s.events != 1 }} · {{ s.auth_attempts }} credential attempt{{ 's' if s.auth_attempts != 1 }} · {{ s.start | datefmt }} → {{ s.end | datefmt }}</div>
+          {% if s.usernames %}<div class="session-samples">Usernames: {{ s.usernames | join(', ') }}</div>{% endif %}
+          {% if s.credentials %}<div class="session-samples">Tried: {{ s.credentials | join(', ') }}</div>{% endif %}
+          {% if s.banners %}<div class="session-samples">Banner: {{ s.banners | join(' · ') }}</div>{% endif %}
+        </div>
+        {% else %}
+        <p class="hint">No attack sessions recorded yet.</p>
+        {% endfor %}
       </div>
     </article>
   </section>
@@ -907,7 +1032,7 @@
           <h3>Usernames</h3>
           <ol class="cred-list" id="top-usernames">
             {% for row in cred_summary.usernames %}
-            <li><span class="value" title="{{ row.value }}">{{ row.value }}</span><span class="count">{{ row.count }}</span></li>
+            <li><a class="cred-drill" href="/credentials?username={{ row.value | urlencode }}"><span class="value" title="{{ row.value }}">{{ row.value }}</span><span class="count">{{ row.count }}</span></a></li>
             {% else %}
             <li class="empty">No usernames recorded yet.</li>
             {% endfor %}
@@ -917,7 +1042,7 @@
           <h3>Passwords / Keys</h3>
           <ol class="cred-list" id="top-passwords">
             {% for row in cred_summary.passwords %}
-            <li><span class="value cred" title="{{ row.value }}">{{ row.value }}</span><span class="count">{{ row.count }}</span></li>
+            <li><a class="cred-drill" href="/credentials?credential={{ row.value | urlencode }}"><span class="value cred" title="{{ row.value }}">{{ row.value }}</span><span class="count">{{ row.count }}</span></a></li>
             {% else %}
             <li class="empty">No passwords or keys recorded yet.</li>
             {% endfor %}
@@ -927,7 +1052,7 @@
           <h3>Username / Password Pairs</h3>
           <ol class="cred-list" id="top-pairs">
             {% for row in cred_summary.pairs %}
-            <li><span class="value" title="{{ row.username }} / {{ row.detail }}">{{ row.username }} / {{ row.detail }}</span><span class="count">{{ row.count }}</span></li>
+            <li><a class="cred-drill" href="/credentials?username={{ row.username | urlencode }}&amp;credential={{ row.detail | urlencode }}"><span class="value" title="{{ row.username }} / {{ row.detail }}">{{ row.username }} / {{ row.detail }}</span><span class="count">{{ row.count }}</span></a></li>
             {% else %}
             <li class="empty">No username/password pairs recorded yet.</li>
             {% endfor %}
@@ -945,6 +1070,7 @@
         </div>
       </div>
       {{ filter_form('/credentials', cred_filters, cred_methods, cred_errors, cred_export, page_sizes, cred_sort, cred_dir, cred_per_page) }}
+      {{ saved_filters_bar('/credentials', saved_filters, retention.admin_enabled) }}
       <div class="table-scroll">
         <table>
           <thead>
@@ -995,16 +1121,21 @@
         <span class="hint">{{ ip_detail.total }} event{{ 's' if ip_detail.total != 1 }} · {{ ip_detail.banners | length }} banner{{ 's' if ip_detail.banners | length != 1 }} · {{ ip_detail.credentials | length }} credential{{ 's' if ip_detail.credentials | length != 1 }}</span>
         <span class="spacer"></span>
         <div class="head-actions">
+          <a class="chip" href="/ip/{{ ip_detail.ip | urlencode }}/report">Incident Report</a>
           {% if retention.admin_enabled %}
             {% if ip_detail.can_block %}
             <button class="chip" id="ip-block-btn" type="button" data-ip="{{ ip_detail.ip }}" data-blocked="{{ 'true' if ip_detail.manually_blocked else 'false' }}">{{ 'Unblock IP' if ip_detail.manually_blocked else 'Block IP' }}</button>
+            <button class="chip" id="ip-subnet-btn" type="button" data-ip="{{ ip_detail.ip }}">Block /24</button>
             {% endif %}
+            <button class="chip" id="ip-allow-btn" type="button" data-ip="{{ ip_detail.ip }}" data-allowed="{{ 'true' if ip_detail.allowlisted else 'false' }}">{{ 'Remove Allowlist' if ip_detail.allowlisted else 'Allowlist IP' }}</button>
             <button class="chip" id="ip-delete-btn" type="button" data-ip="{{ ip_detail.ip }}">Delete Events</button>
           {% endif %}
           <a class="chip" href="/activity?ip={{ ip_detail.ip | urlencode }}">View In Activity</a>
         </div>
       </div>
-      {% if not ip_detail.can_block %}
+      {% if ip_detail.allowlisted %}
+      <p class="ip-block-note">This address is on the allowlist. It is left out of the blocklist feed and blocklist exports.</p>
+      {% elif not ip_detail.can_block %}
       <p class="ip-block-note">Only public IPv4 addresses can go in the firewall blocklist. This address is not in the blocklist.</p>
       {% endif %}
       <div class="ip-facts">
@@ -1015,7 +1146,7 @@
         <div class="ip-fact"><span class="label">Credential Attempts</span><span class="value">{{ ip_detail.summary.auth_attempts }}</span></div>
         <div class="ip-fact"><span class="label">Unique Credentials</span><span class="value">{{ ip_detail.credentials | length }}</span></div>
         <div class="ip-fact"><span class="label">Banners</span><span class="value">{{ ip_detail.banners | length }}</span></div>
-        <div class="ip-fact"><span class="label">Blocklist</span><span class="value" id="ip-block-status">{% if ip_detail.manually_blocked %}Manually blocked{% elif ip_detail.in_blocklist %}In blocklist feed{% else %}Not in blocklist{% endif %}</span></div>
+        <div class="ip-fact"><span class="label">Blocklist</span><span class="value" id="ip-block-status">{% if ip_detail.allowlisted %}Allowlisted{% elif ip_detail.manually_blocked %}Manually blocked{% elif ip_detail.subnet_blocked %}Blocked by subnet{% elif ip_detail.in_blocklist %}In blocklist feed{% else %}Not in blocklist{% endif %}</span></div>
       </div>
 
       <div class="ip-section">
@@ -1134,11 +1265,15 @@
         {% endif %}
         <div class="head-actions">
           <button class="chip" id="copy-ips" type="button">Copy All IPs</button>
-          <a class="chip" href="/ssh-blocklist.txt">ssh-blocklist.txt</a>
+          <a class="chip" href="/ssh-blocklist.txt">Plain Text</a>
+          <a class="chip" href="/ssh-blocklist.txt?format=fail2ban">fail2ban</a>
+          <a class="chip" href="/ssh-blocklist.txt?format=iptables">iptables</a>
+          <a class="chip" href="/ssh-blocklist.txt?format=nftables">nftables</a>
+          <a class="chip" href="/ssh-blocklist.txt?format=json">JSON</a>
         </div>
       </div>
       <ul class="feed" id="feed-list">
-        {% for row in stats.ips %}
+        {% for row in feed_ips %}
         <li>
           <span class="ip"><a class="ip-link" href="/ip/{{ row.ip | urlencode }}">{{ row.ip }}</a>{% if retention.admin_enabled %} <button class="chip ev-del" data-ip="{{ row.ip }}" type="button" aria-label="Delete all events for {{ row.ip }}">Del</button>{% endif %}</span>
           <span class="meta">{{ row.connections }} conn · {{ row.auth_attempts }} auth · last {{ row.last_seen | datefmt }}</span>
@@ -1147,6 +1282,48 @@
         <li class="empty">No source IPs recorded yet.</li>
         {% endfor %}
       </ul>
+    </article>
+    <article class="panel" id="feed-rules">
+      <div class="panel-head">
+        <h2>Blocklist Rules</h2>
+        <span class="hint">Allowlist and Subnet Blocks</span>
+      </div>
+      <div class="feed-rules">
+        <div>
+          <h3 class="settings-subhead">Allowlist</h3>
+          <p class="settings-help">Trusted scanners. They stay out of the feed and blocklist exports.</p>
+          <ul class="rule-list" id="allowlist-list">
+            {% for entry in allowlist_entries %}
+            <li><span class="mono">{{ entry.value }}</span>{% if retention.admin_enabled %}<button class="chip allow-remove" type="button" data-value="{{ entry.value }}" aria-label="Remove {{ entry.value }} from allowlist">Remove</button>{% endif %}</li>
+            {% else %}
+            <li class="dimmed">No allowlisted addresses.</li>
+            {% endfor %}
+          </ul>
+          {% if retention.admin_enabled %}
+          <div class="rule-add">
+            <input id="allowlist-add-value" type="text" placeholder="IP or CIDR" aria-label="Allowlist IP or CIDR">
+            <button class="chip" id="allowlist-add-btn" type="button">Allowlist</button>
+          </div>
+          {% endif %}
+        </div>
+        <div>
+          <h3 class="settings-subhead">Subnet Blocks</h3>
+          <p class="settings-help">Whole IPv4 networks removed from the feed, for example a /24.</p>
+          <ul class="rule-list" id="subnet-block-list">
+            {% for sub in subnet_blocks %}
+            <li><span class="mono">{{ sub.cidr }}</span>{% if retention.admin_enabled %}<button class="chip subnet-remove" type="button" data-cidr="{{ sub.cidr }}" aria-label="Remove subnet block {{ sub.cidr }}">Remove</button>{% endif %}</li>
+            {% else %}
+            <li class="dimmed">No subnet blocks.</li>
+            {% endfor %}
+          </ul>
+          {% if retention.admin_enabled %}
+          <div class="rule-add">
+            <input id="subnet-add-cidr" type="text" placeholder="e.g. 203.0.113.0/24" aria-label="Subnet to block">
+            <button class="chip" id="subnet-add-btn" type="button">Block subnet</button>
+          </div>
+          {% endif %}
+        </div>
+      </div>
     </article>
   </section>
 {% elif page == 'settings' %}
@@ -1223,6 +1400,44 @@
       {% endif %}
     </section>
     {% if retention.admin_enabled %}
+    <section class="settings-group" aria-labelledby="settings-honeypot">
+      <h3 id="settings-honeypot">Honeypot</h3>
+      <p class="settings-help">Server-wide: saved values override the environment defaults. Port and banner changes restart the listener.</p>
+      <div class="settings-field">
+        <label for="honeypot-port-input">Listen port</label>
+        <input class="settings-control" id="honeypot-port-input" type="number" min="1" max="65535" step="1" value="{{ honeypot_settings.port }}">
+      </div>
+      <div class="settings-field">
+        <label for="honeypot-banner-input">SSH banner</label>
+        <input class="settings-control" id="honeypot-banner-input" type="text" maxlength="200" value="{{ honeypot_settings.banner }}">
+      </div>
+      <p class="settings-help">Enter the banner without the <code>SSH-2.0-</code> prefix; the listener adds it.</p>
+      <div class="settings-field settings-inline">
+        <label for="blocklist-min-events-input">Auto-block threshold</label>
+        <span class="settings-inline-controls">
+          <input class="retention-input" id="blocklist-min-events-input" type="number" min="1" max="100000" step="1" value="{{ honeypot_settings.min_events }}">
+          <span class="muted">events</span>
+        </span>
+      </div>
+      <div class="settings-field settings-inline">
+        <label for="blocklist-window-hours-input">Blocklist window</label>
+        <span class="settings-inline-controls">
+          <input class="retention-input" id="blocklist-window-hours-input" type="number" min="0" max="87600" step="1" value="{{ honeypot_settings.window_hours }}">
+          <span class="muted">hours (0 = all history)</span>
+        </span>
+      </div>
+      <div class="settings-field settings-inline">
+        <label for="blocklist-max-ips-input">Blocklist maximum</label>
+        <span class="settings-inline-controls">
+          <input class="retention-input" id="blocklist-max-ips-input" type="number" min="1" max="100000" step="1" value="{{ honeypot_settings.max_ips }}">
+          <span class="muted">automatic entries</span>
+        </span>
+      </div>
+      <p class="retention-status-msg" id="honeypot-status" role="status"></p>
+      <div class="settings-actions">
+        <button class="chip" id="honeypot-save" type="button">Save honeypot settings</button>
+      </div>
+    </section>
     <section class="settings-group" aria-labelledby="settings-server">
       <h3 id="settings-server">Server</h3>
       <p class="settings-help">Read-only; change these through environment variables.</p>
@@ -1248,6 +1463,17 @@
         {% endfor %}
       </ul>
       {% endif %}
+    </section>
+    <section class="settings-group" aria-labelledby="settings-maintenance">
+      <h3 id="settings-maintenance">Backup &amp; Maintenance</h3>
+      <p class="settings-help">Download a consistent database backup, check integrity, or reclaim space. VACUUM can take a moment on a large database.</p>
+      <div class="settings-actions">
+        <a class="chip" href="/api/backup" id="backup-download">Download database</a>
+        <button class="chip" id="integrity-check" type="button">Check integrity</button>
+        <button class="chip" id="vacuum-db" type="button">Vacuum database</button>
+      </div>
+      <p class="retention-status-msg" id="maintenance-status" role="status"></p>
+      <p class="settings-help"><strong>Restore steps:</strong> stop the app, run <code>python -m app.maintenance restore --input /path/to/backup.db --yes</code>, then start the app again. The live database is replaced only after the backup passes an integrity check.</p>
     </section>
     {% endif %}
     <section class="settings-group" aria-labelledby="settings-session">
@@ -1324,6 +1550,7 @@
       <a href="/ssh-blocklist.txt">/ssh-blocklist.txt</a>
       <a href="/export.csv">/export.csv</a>
       <a href="/healthz">/healthz</a>
+      <a href="/status.json">/status.json</a>
     </nav>
   </div>
 </footer>
@@ -1340,7 +1567,7 @@
   // The last window the server had, so unticking "keep every event" offers
   // something sensible to save instead of an empty field.
   let lastRetentionDays = DEFAULT_RETENTION_DAYS > 0 ? DEFAULT_RETENTION_DAYS : 30;
-  const RECENT_COLSPAN = CAN_DELETE ? 8 : 7;
+  const RECENT_COLSPAN = CAN_DELETE ? 9 : 7;
   const RECENT_LIVE = {{ activity_live | tojson }};
   const RECENT_PER_PAGE = {{ events_per_page | tojson }};
   let activeDateFormat = DEFAULT_DATE_FORMAT;
@@ -1825,6 +2052,7 @@
     if (!RECENT_LIVE || !$('#recent-body')) return;
     $('#recent-body').innerHTML = rows.length ? rows.map((e) => `
       <tr>
+        ${CAN_DELETE ? `<td class="mono dimmed" data-label="Select"><input class="bulk-check" type="checkbox" value="${esc(e.id)}" data-ip="${esc(e.ip)}" aria-label="Select event ${esc(e.id)}"></td>` : ''}
         <td class="mono muted" data-label="Time">${esc(fmtTs(e.ts))}</td>
         <td class="mono" data-label="IP"><a class="ip-link" href="/ip/${encodeURIComponent(e.ip)}">${esc(e.ip)}</a></td>
         <td class="mono dimmed" data-label="Port">${e.ip_port ?? '-'}</td>
@@ -1834,6 +2062,7 @@
         <td class="mono dimmed" data-label="Banner">${esc(e.client_version) || '-'}</td>
         ${CAN_DELETE ? `<td data-label="Actions"><button class="chip ev-del" data-id="${esc(e.id)}" type="button">Delete</button></td>` : ''}
       </tr>`).join('') : `<tr class="empty-row"><td colspan="${RECENT_COLSPAN}">No attempts recorded yet - the honeypot is listening.</td></tr>`;
+    updateBulkBar();
   }
 
   // Live refresh replaces the table on unfiltered page 1, so the count and the
@@ -1887,8 +2116,9 @@
       renderTop(s.top_ips);
       renderHourly(s.hourly);
       currentRecent = s.recent;
-      currentFeed = s.ips;
+      currentFeed = s.feed_ips ?? s.ips;
       renderRecent(currentRecent);
+      updateBulkBar();
       renderActivityPager(s.events_total ?? 0);
       renderFeed(currentFeed);
       $('#pill').classList.remove('stale');
@@ -2033,6 +2263,268 @@
       setTimeout(() => { $('#copy-ips').textContent = 'Copy All IPs'; }, 1600);
     } catch (err) {
       $('#copy-ips').textContent = 'Copy Failed';
+    }
+  });
+
+  // ---- Bulk selection on Activity ----
+  function updateBulkBar() {
+    const bar = $('#bulk-bar');
+    if (!bar) return;
+    const checks = [...document.querySelectorAll('.bulk-check')];
+    const checked = checks.filter((c) => c.checked);
+    bar.hidden = checked.length === 0;
+    const count = $('#bulk-count');
+    if (count) count.textContent = `${checked.length} selected`;
+    const all = $('#bulk-all');
+    const allChecked = checks.length > 0 && checked.length === checks.length;
+    if (all) {
+      all.checked = allChecked;
+      all.indeterminate = checked.length > 0 && checked.length < checks.length;
+    }
+    const phoneAll = $('#bulk-select-all');
+    if (phoneAll) phoneAll.textContent = allChecked ? 'Clear selection' : 'Select all';
+  }
+
+  document.addEventListener('change', (ev) => {
+    if (ev.target.id === 'bulk-all') {
+      document.querySelectorAll('.bulk-check').forEach((c) => { c.checked = ev.target.checked; });
+      updateBulkBar();
+    } else if (ev.target.classList && ev.target.classList.contains('bulk-check')) {
+      updateBulkBar();
+    }
+  });
+
+  $('#bulk-select-all')?.addEventListener('click', () => {
+    const checks = [...document.querySelectorAll('.bulk-check')];
+    if (!checks.length) return;
+    const allChecked = checks.every((c) => c.checked);
+    checks.forEach((c) => { c.checked = !allChecked; });
+    updateBulkBar();
+  });
+
+  $('#bulk-clear')?.addEventListener('click', () => {
+    document.querySelectorAll('.bulk-check').forEach((c) => { c.checked = false; });
+    updateBulkBar();
+  });
+
+  $('#bulk-delete')?.addEventListener('click', async () => {
+    const checked = [...document.querySelectorAll('.bulk-check:checked')];
+    if (!checked.length) return;
+    if (!window.confirm(`Delete ${checked.length} selected event${checked.length === 1 ? '' : 's'}? This cannot be undone.`)) return;
+    try {
+      await adminFetch('/api/events/bulk-delete', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ids: checked.map((c) => Number(c.value)) }),
+      });
+      window.location.reload();
+    } catch (err) {
+      window.alert(err.message || 'Could not delete selected events.');
+    }
+  });
+
+  $('#bulk-block')?.addEventListener('click', async () => {
+    const ips = [...new Set([...document.querySelectorAll('.bulk-check:checked')].map((c) => c.dataset.ip).filter(Boolean))];
+    if (!ips.length) return;
+    if (!window.confirm(`Block ${ips.length} selected IP${ips.length === 1 ? '' : 's'}? Only public IPv4 addresses will be added.`)) return;
+    try {
+      await adminFetch('/api/blocklist-bulk', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ips }),
+      });
+      window.location.reload();
+    } catch (err) {
+      window.alert(err.message || 'Could not block selected IPs.');
+    }
+  });
+
+  // ---- Saved filters ----
+  document.addEventListener('click', async (ev) => {
+    const saveBtn = ev.target.closest('[data-save-filter]');
+    if (saveBtn) {
+      const nameId = saveBtn.dataset.saveFilter;
+      const input = document.getElementById(`${nameId}-save-filter-name`);
+      const status = document.querySelector(`[data-saved-status="${nameId}"]`);
+      const name = input ? input.value.trim() : '';
+      if (!name) {
+        if (status) status.textContent = 'Enter a filter name first.';
+        return;
+      }
+      try {
+        await adminFetch('/api/saved-filters', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, path: '/' + nameId, query: location.search.replace(/^\?/, '') }),
+        });
+        window.location.reload();
+      } catch (err) {
+        if (status) status.textContent = err.message || 'Could not save filter.';
+      }
+      return;
+    }
+    const savedDel = ev.target.closest('.saved-del');
+    if (savedDel) {
+      if (!window.confirm('Delete this saved filter?')) return;
+      try {
+        await adminFetch('/api/saved-filters/' + encodeURIComponent(savedDel.dataset.id), { method: 'DELETE' });
+        savedDel.closest('.saved-chip')?.remove();
+      } catch (err) {
+        window.alert('Could not delete saved filter.');
+      }
+    }
+  });
+
+  // ---- IP subnet block and allowlist ----
+  const ipSubnetBtn = $('#ip-subnet-btn');
+  if (ipSubnetBtn) ipSubnetBtn.addEventListener('click', async () => {
+    const ip = ipSubnetBtn.dataset.ip;
+    if (!window.confirm(`Block the /24 network that contains ${ip}?`)) return;
+    ipSubnetBtn.disabled = true;
+    try {
+      await adminFetch('/api/subnet-blocks', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ip, prefix: 24 }),
+      });
+      window.location.reload();
+    } catch (err) {
+      ipSubnetBtn.disabled = false;
+      window.alert(err.message || 'Could not block the subnet.');
+    }
+  });
+
+  const ipAllowBtn = $('#ip-allow-btn');
+  if (ipAllowBtn) ipAllowBtn.addEventListener('click', async () => {
+    const ip = ipAllowBtn.dataset.ip;
+    const allowed = ipAllowBtn.dataset.allowed === 'true';
+    const question = allowed
+      ? `Remove ${ip} from the allowlist?`
+      : `Allowlist ${ip}? It will be left out of the blocklist feed and exports.`;
+    if (!window.confirm(question)) return;
+    ipAllowBtn.disabled = true;
+    try {
+      if (allowed) {
+        await adminFetch('/api/allowlist/' + encodeURIComponent(ip), { method: 'DELETE' });
+      } else {
+        await adminFetch('/api/allowlist', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ value: ip }),
+        });
+      }
+      window.location.reload();
+    } catch (err) {
+      ipAllowBtn.disabled = false;
+      window.alert(err.message || 'Could not update the allowlist.');
+    }
+  });
+
+  // ---- Feed allowlist and subnet controls ----
+  $('#allowlist-add-btn')?.addEventListener('click', async () => {
+    const input = $('#allowlist-add-value');
+    const value = input ? input.value.trim() : '';
+    if (!value) return;
+    try {
+      await adminFetch('/api/allowlist', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ value }),
+      });
+      window.location.reload();
+    } catch (err) {
+      window.alert(err.message || 'Could not allowlist that value.');
+    }
+  });
+
+  $('#subnet-add-btn')?.addEventListener('click', async () => {
+    const input = $('#subnet-add-cidr');
+    const cidr = input ? input.value.trim() : '';
+    if (!cidr) return;
+    try {
+      await adminFetch('/api/subnet-blocks', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cidr }),
+      });
+      window.location.reload();
+    } catch (err) {
+      window.alert(err.message || 'Could not block that subnet.');
+    }
+  });
+
+  document.addEventListener('click', async (ev) => {
+    const allowDel = ev.target.closest('.allow-remove');
+    if (allowDel) {
+      const value = allowDel.dataset.value;
+      if (!window.confirm(`Remove ${value} from the allowlist?`)) return;
+      try {
+        await adminFetch('/api/allowlist/' + encodeURIComponent(value), { method: 'DELETE' });
+        window.location.reload();
+      } catch (err) {
+        window.alert('Could not remove allowlist entry.');
+      }
+      return;
+    }
+    const subnetDel = ev.target.closest('.subnet-remove');
+    if (subnetDel) {
+      const cidr = subnetDel.dataset.cidr;
+      if (!window.confirm(`Remove subnet block ${cidr}?`)) return;
+      try {
+        await adminFetch('/api/subnet-blocks/' + encodeURIComponent(cidr), { method: 'DELETE' });
+        window.location.reload();
+      } catch (err) {
+        window.alert('Could not remove subnet block.');
+      }
+    }
+  });
+
+  // ---- Honeypot settings and maintenance ----
+  $('#honeypot-save')?.addEventListener('click', async () => {
+    const btn = $('#honeypot-save');
+    const status = $('#honeypot-status');
+    const setStatus = (text, kind) => { if (status) { status.textContent = text; status.className = 'retention-status-msg ' + (kind || ''); } };
+    btn.disabled = true;
+    try {
+      const saved = await adminFetch('/api/honeypot-settings', {
+        method: 'PUT', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          port: Number($('#honeypot-port-input').value),
+          banner: $('#honeypot-banner-input').value,
+          min_events: Number($('#blocklist-min-events-input').value),
+          window_hours: Number($('#blocklist-window-hours-input').value),
+          max_ips: Number($('#blocklist-max-ips-input').value),
+        }),
+      });
+      setStatus(`Saved. Listening on port ${saved.port}.`, 'ok');
+    } catch (err) {
+      setStatus(err.message || 'Could not save honeypot settings.', 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#integrity-check')?.addEventListener('click', async () => {
+    const status = $('#maintenance-status');
+    try {
+      const res = await adminFetch('/api/maintenance/integrity');
+      if (status) {
+        status.textContent = `Integrity check: ${res.result}`;
+        status.className = 'retention-status-msg ' + (res.ok ? 'ok' : 'err');
+      }
+    } catch (err) {
+      if (status) { status.textContent = err.message || 'Integrity check failed.'; status.className = 'retention-status-msg err'; }
+    }
+  });
+
+  $('#vacuum-db')?.addEventListener('click', async () => {
+    if (!window.confirm('Vacuum the database now? This rebuilds the file and may take a moment.')) return;
+    const btn = $('#vacuum-db');
+    const status = $('#maintenance-status');
+    btn.disabled = true;
+    try {
+      const res = await adminFetch('/api/maintenance/vacuum', { method: 'POST' });
+      if (status) {
+        status.textContent = `Vacuum finished: ${res.before_bytes} → ${res.after_bytes} bytes`;
+        status.className = 'retention-status-msg ok';
+      }
+    } catch (err) {
+      if (status) { status.textContent = err.message || 'Vacuum failed.'; status.className = 'retention-status-msg err'; }
+    } finally {
+      btn.disabled = false;
     }
   });
 

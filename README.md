@@ -269,17 +269,22 @@ policy.
 
 ### Monitoring
 
-Three unauthenticated probes are available for orchestration and monitoring:
+Four unauthenticated probes are available for orchestration and monitoring:
 
 - `GET /healthz` - the process is up.
 - `GET /readyz` - the database answers; the body also reports `honeypot` and
   `pending_writes`. It returns `503` only when the database is unavailable.
+- `GET /status.json` - a small status summary with uptime, database and
+  honeypot state, pending writes, and aggregate event, IP and last-seen counts.
+  It returns `503` when the database is unavailable.
 - `GET /metrics` - Prometheus text format with counters
   (`daygle_events_recorded_total`, `daygle_events_dropped_total`,
   `daygle_connections_rejected_total`, `daygle_retention_deleted_total`,
   `daygle_http_requests_total`, `daygle_auth_failures_total`) and gauges
   (`daygle_active_connections`, `daygle_event_writes_pending`,
-  `daygle_database_size_bytes`, `daygle_disk_free_bytes`).
+  `daygle_database_size_bytes`, `daygle_disk_free_bytes`,
+  `daygle_events_total`, `daygle_auth_attempts_total`,
+  `daygle_unique_ips_total`, `daygle_database_up`, `daygle_uptime_seconds`).
 
 These endpoints expose aggregates only, never event rows. Restrict them at the
 reverse proxy if the dashboard is public.
@@ -298,7 +303,10 @@ maintenance CLI, run on the Docker host:
 
 `GET /ssh-blocklist.txt` is a public plain-text feed and needs no password. It
 returns every address ever seen, or the threshold-filtered list with
-`?min_events=5&window_hours=24`. Restrict it at the reverse proxy if you do not
+`?min_events=5&window_hours=24`. Add `?format=fail2ban`, `iptables`, `nftables`
+or `json` for those formats; fail2ban and firewall formats merge adjacent
+addresses into CIDR ranges. Allowlisted addresses and subnet blocks are left
+out of the feed and exports. Restrict it at the reverse proxy if you do not
 want it public. The list holds only addresses that already reached the host.
 
 Only globally routable IPv4 addresses are emitted. Invalid rows, IPv6 and

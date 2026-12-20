@@ -96,12 +96,21 @@ def _cmd_restore(args: argparse.Namespace) -> int:
 
 def _cmd_blocklist(args: argparse.Namespace) -> int:
     """Emit firewall-ready addresses that crossed the configured threshold."""
-    min_events = max(1, args.min_events)
-    window_hours = max(0, args.window_hours)
+    settings = db.honeypot_settings()
+    min_events = max(
+        1, args.min_events if args.min_events is not None else settings["min_events"]
+    )
+    window_hours = max(
+        0,
+        args.window_hours
+        if args.window_hours is not None
+        else settings["window_hours"],
+    )
+    limit = args.limit if args.limit is not None else settings["max_ips"]
     rows = db.blocklist_rows(
         min_events=min_events,
         window_hours=window_hours,
-        limit=max(1, args.limit),
+        limit=max(1, limit),
     )
     selected = blocklist_feed.select(rows, include_reserved=args.include_reserved)
 
@@ -117,7 +126,7 @@ def _cmd_blocklist(args: argparse.Namespace) -> int:
             }
         )
     else:
-        text = blocklist_feed.render_plain(selected)
+        text = blocklist_feed.render(selected, args.format)
 
     if args.output:
         path = Path(args.output)
@@ -251,17 +260,23 @@ def main(argv: list[str] | None = None) -> int:
     blocklist = sub.add_parser(
         "blocklist", help="print firewall-ready addresses seen above a threshold"
     )
-    blocklist.add_argument("--format", choices=("plain", "json"), default="plain")
     blocklist.add_argument(
-        "--min-events", type=int, default=config.BLOCKLIST_MIN_EVENTS, help="events required"
+        "--format",
+        choices=("plain", "json", "fail2ban", "iptables", "nftables"),
+        default="plain",
+    )
+    blocklist.add_argument(
+        "--min-events", type=int, default=None, help="events required (default: saved setting)"
     )
     blocklist.add_argument(
         "--window-hours",
         type=int,
-        default=config.BLOCKLIST_WINDOW_HOURS,
-        help="only count events this recent (0 = all history)",
+        default=None,
+        help="only count events this recent (0 = all history; default: saved setting)",
     )
-    blocklist.add_argument("--limit", type=int, default=config.BLOCKLIST_MAX_IPS)
+    blocklist.add_argument(
+        "--limit", type=int, default=None, help="maximum automatic entries (default: saved setting)"
+    )
     blocklist.add_argument(
         "--include-reserved",
         action="store_true",

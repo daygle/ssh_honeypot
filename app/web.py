@@ -9,8 +9,10 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import platform
 import secrets
+import tempfile
 import threading
 import time
 from collections import defaultdict
@@ -23,6 +25,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
@@ -30,9 +33,11 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from starlette.background import BackgroundTask
 
 from . import blocklist as blocklist_feed
 from . import config, db, honeypot, metrics
+from . import report as incident_report
 
 log = logging.getLogger("daygle.web")
 
@@ -95,7 +100,7 @@ def _uptime_label(started: float) -> str:
 def _server_summary() -> dict[str, Any]:
     """Read-only facts about the running deployment for the settings drawer."""
     return {
-        "honeypot_port": config.HONEYPOT_PORT,
+        "honeypot_port": db.honeypot_settings()["port"],
         "honeypot_enabled": config.HONEYPOT_ENABLED,
         "db_path": str(config.DB_PATH),
         "python": platform.python_version(),
@@ -445,6 +450,25 @@ def api_auth_error() -> Response:
     return json_error(401, "dashboard authentication required")
 
 
+async def _read_json_object(
+    request: Request, max_bytes: int = 65536
+) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    """Parse a small JSON request body; returns (data, error response)."""
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if content_type != "application/json":
+        return None, json_error(415, "content-type must be application/json")
+    body = await request.body()
+    if len(body) > max_bytes:
+        return None, json_error(413, "request body is too large")
+    try:
+        data = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None, json_error(400, "invalid json")
+    if not isinstance(data, dict):
+        return None, json_error(400, "json object required")
+    return data, None
+
+
 def _admin_guard(request: Request) -> JSONResponse | None:
     """Gate admin-only endpoints: 404 when disabled, 401 without valid auth."""
     if not admin_enabled():
@@ -595,10 +619,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             db.setup_token_path(),
             config.SETUP_TOKEN_TTL_MINUTES,
         )
-    acceptor = None
     retention_task: asyncio.Task[None] | None = None
     try:
-        acceptor = await honeypot.start()
+        await honeypot.start()
     except OSError as exc:
         # Preview environments cannot bind privileged/decoy ports; the
         # dashboard still runs so the UI is inspectable.
@@ -612,7 +635,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             retention_task.cancel()
             with suppress(asyncio.CancelledError):
                 await retention_task
-        await honeypot.stop(acceptor)
+        # A settings save can restart the listener, so stop the current one
+        # instead of the acceptor captured at startup.
+        await honeypot.stop()
         await asyncio.to_thread(db.wait_for_pending)
 
 
@@ -1094,6 +1119,11 @@ def _filter_links(
     return prev_url, next_url, export_url
 
 
+def _feed_ips(stats: dict[str, Any]) -> list[dict[str, Any]]:
+    """Source-IP feed rows with allowlisted addresses removed."""
+    return [row for row in stats["ips"] if not db.is_allowlisted(row["ip"])]
+
+
 def dashboard_page(request: Request, page: str, ip_address: str | None = None) -> Any:
     """Render one of the dashboard's dedicated pages behind the same guards."""
     if setup_required():
@@ -1156,6 +1186,13 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
     cred_per_page = EVENTS_PER_PAGE
     cred_sort_hint = "Newest First"
     cred_sort_links: dict[str, str] = {}
+    trend_days = 30 if request.query_params.get("trend") == "30" else 7
+    trends = db.get_trends(trend_days) if page == "overview" else None
+    sessions: list[dict[str, Any]] = []
+    saved_filters: list[dict[str, Any]] = []
+    allowlist_entries: list[dict[str, str]] = []
+    subnet_block_list: list[dict[str, str]] = []
+    hp_settings = db.honeypot_settings()
     ip_detail: dict[str, Any] | None = None
     if page == "ip":
         ip_address = ip_address or ""
@@ -1198,7 +1235,11 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             db.encode_id_cursor(rows[-1]["id"]) if rows and has_next else None
         )
         manually_blocked = db.is_manual_block(ip_address)
+        subnet_blocked = db.is_subnet_blocked(ip_address)
+        allowlisted = db.is_allowlisted(ip_address)
         can_block = address.version == 4 and address.is_global
+        allowlist_entries = db.allowlist_entries()
+        subnet_block_list = db.subnet_blocks()
         ip_detail = {
             "ip": ip_address,
             "path": ip_path,
@@ -1220,8 +1261,12 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             "credentials": db.get_ip_credentials(ip_address),
             "banners": db.get_ip_banners(ip_address),
             "manually_blocked": manually_blocked,
+            "subnet_blocked": subnet_blocked,
+            "allowlisted": allowlisted,
             "can_block": can_block,
-            "in_blocklist": can_block and (total > 0 or manually_blocked),
+            "in_blocklist": can_block and not allowlisted and (
+                total > 0 or manually_blocked or subnet_blocked
+            ),
         }
     elif page in ("activity", "credentials"):
         credentials_only = page == "credentials"
@@ -1315,6 +1360,7 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             cred_per_page = per_page
             cred_sort_hint = sort_hint
             cred_sort_links = sort_links
+            saved_filters = db.list_saved_filters()
         else:
             activity = rows
             activity_total = total
@@ -1331,6 +1377,9 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             activity_per_page = per_page
             activity_sort_hint = sort_hint
             activity_sort_links = sort_links
+            if not activity_filtered and not activity_errors:
+                sessions = db.get_attack_sessions()
+            saved_filters = db.list_saved_filters()
             activity_live = (
                 not errors
                 and not any(
@@ -1343,9 +1392,21 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
                 and direction == "desc"
                 and per_page == EVENTS_PER_PAGE
             )
+    if page == "feed":
+        allowlist_entries = db.allowlist_entries()
+        subnet_block_list = db.subnet_blocks()
+    feed_ips = _feed_ips(stats) if page == "feed" else stats["ips"]
     html = templates.get_template("dashboard.html").render(
         page=page,
         stats=stats,
+        trends=trends,
+        trend_days=trend_days,
+        sessions=sessions,
+        saved_filters=saved_filters,
+        allowlist_entries=allowlist_entries,
+        subnet_blocks=subnet_block_list,
+        feed_ips=feed_ips,
+        honeypot_settings=hp_settings,
         activity=activity,
         activity_total=activity_total,
         activity_page=activity_page,
@@ -1384,7 +1445,7 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         cred_per_page=cred_per_page,
         cred_sort_hint=cred_sort_hint,
         cred_sort_links=cred_sort_links,
-        honeypot_port=config.HONEYPOT_PORT,
+        honeypot_port=hp_settings["port"],
         csp_nonce=nonce,
         date_format=config.DATE_FORMAT,
         relative_format=config.RELATIVE_FORMAT,
@@ -1419,6 +1480,45 @@ def ip_page(request: Request, ip_address: str) -> Any:
     return dashboard_page(request, "ip", ip_address=ip_address)
 
 
+@app.get("/ip/{ip_address}/report")
+def ip_report(request: Request, ip_address: str) -> Any:
+    """Download a short Markdown incident report for one source IP."""
+    if setup_required():
+        return setup_response()
+    if page_requires_auth(request):
+        return login_redirect(request)
+    try:
+        address = ipaddress.ip_address(ip_address.strip())
+    except ValueError:
+        return PlainTextResponse("Not found\n", status_code=404)
+    ip = str(address)
+    summary = db.get_ip_summary(ip)
+    events, _ = db.get_ip_events(ip, limit=100)
+    credentials = db.get_ip_credentials(ip)
+    banners = db.get_ip_banners(ip)
+    if address.version == 4 and address.is_global:
+        rules = {
+            "iptables": f"iptables -A INPUT -s {ip} -j DROP",
+            "nftables": f"add element inet filter ssh_blocklist {{ {ip} }}",
+            "fail2ban": ip,
+        }
+    else:
+        rules = {
+            "iptables": "not applicable (not a public IPv4 address)",
+            "nftables": "not applicable (not a public IPv4 address)",
+            "fail2ban": "not applicable (not a public IPv4 address)",
+        }
+    body = incident_report.render_incident_report(
+        ip, summary, events, credentials, banners, rules, db.now_iso()
+    )
+    safe = ip.replace(":", "_")
+    return PlainTextResponse(
+        body,
+        media_type="text/markdown",
+        headers={"Content-Disposition": f'attachment; filename="incident-{safe}.md"'},
+    )
+
+
 @app.get("/feed", response_class=HTMLResponse)
 def feed_page(request: Request) -> Any:
     return dashboard_page(request, "feed")
@@ -1435,7 +1535,9 @@ def api_stats(request: Request) -> Any:
         return setup_response()
     if dashboard_requires_auth(request):
         return api_auth_error()
-    return db.get_summary()
+    stats = db.get_summary()
+    stats["feed_ips"] = _feed_ips(stats)
+    return stats
 
 
 @app.get("/api/ips")
@@ -1451,12 +1553,16 @@ def api_ips(
     return db.get_ip_rows(limit=limit, offset=offset)
 
 
+BLOCKLIST_FORMATS = ("plain", "json", "fail2ban", "iptables", "nftables")
+
+
 @app.get("/ssh-blocklist.txt")
 def blocklist(
     request: Request,
     min_events: int = Query(default=0, ge=0, le=100_000),
     window_hours: int = Query(default=0, ge=0, le=87_600),
     limit: int = Query(default=config.BLOCKLIST_MAX_IPS, ge=1, le=config.BLOCKLIST_MAX_IPS),
+    fmt: str = Query(default="plain", alias="format"),
 ) -> Any:
     """Raw address list, or a threshold-filtered one, for the dashboard.
 
@@ -1469,11 +1575,24 @@ def blocklist(
     using the same validation as the CLI, so private and loopback ranges are
     never emitted for a firewall to block.
     """
+    if fmt not in BLOCKLIST_FORMATS:
+        return json_error(400, "format must be one of: " + ", ".join(BLOCKLIST_FORMATS))
     if min_events <= 0:
         rows = [{"ip": line} for line in db.blocklist_text().splitlines() if line]
     else:
         rows = db.blocklist_rows(min_events=min_events, window_hours=window_hours, limit=limit)
-    return PlainTextResponse(blocklist_feed.render_plain(blocklist_feed.select(rows)))
+    selected = blocklist_feed.select(rows)
+    if fmt == "json":
+        payload = {
+            "generated_at": db.now_iso(),
+            "min_events": min_events,
+            "window_hours": window_hours,
+            "count": len(selected),
+            "skipped": len(rows) - len(selected),
+            "ips": selected,
+        }
+        return PlainTextResponse(blocklist_feed.render_json(payload))
+    return PlainTextResponse(blocklist_feed.render(selected, fmt))
 
 
 def _normalise_block_ip(raw: str) -> str | None:
@@ -1515,6 +1634,324 @@ def admin_unblock_ip(request: Request, ip: str) -> Any:
     if removed:
         db.record_admin_action(_actor(request), "unblocked_ip", normalized)
     return {"ok": True, "ip": normalized, "blocked": False, "removed": removed}
+
+
+@app.post("/api/blocklist-bulk")
+async def admin_block_ips(request: Request) -> Any:
+    """Admin-only: add many addresses to the manual blocklist."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    data, error = await _read_json_object(request)
+    if error:
+        return error
+    raw_ips = data.get("ips") if data else None
+    if not isinstance(raw_ips, list) or not raw_ips or len(raw_ips) > 500:
+        return json_error(400, "ips must be a list of 1 to 500 addresses")
+    blocked: list[str] = []
+    skipped: list[str] = []
+    added = 0
+    for raw in raw_ips:
+        normalized = _normalise_block_ip(str(raw)) if isinstance(raw, str) else None
+        if normalized is None:
+            skipped.append(str(raw))
+            continue
+        blocked.append(normalized)
+        if db.add_manual_block(normalized):
+            added += 1
+    if added:
+        db.record_admin_action(
+            _actor(request), "blocked_ips", f"{added} added of {len(blocked)} selected"
+        )
+    return {"ok": True, "blocked": blocked, "added": added, "skipped": skipped}
+
+
+def _normalise_subnet_cidr(raw: str) -> str | None:
+    text = str(raw or "").strip()
+    try:
+        network = ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return None
+    if network.version != 4 or not network.is_global:
+        return None
+    if not 8 <= network.prefixlen <= 32:
+        return None
+    return str(network)
+
+
+@app.post("/api/subnet-blocks")
+async def admin_block_subnet(request: Request) -> Any:
+    """Admin-only: block a whole public IPv4 subnet (for example a /24)."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    data, error = await _read_json_object(request)
+    if error:
+        return error
+    if isinstance(data, dict) and data.get("cidr") is not None:
+        cidr = _normalise_subnet_cidr(str(data.get("cidr")))
+    else:
+        raw_ip = str(data.get("ip", "")) if data else ""
+        prefix_raw = data.get("prefix", 24) if data else 24
+        if isinstance(prefix_raw, bool):
+            return json_error(400, "prefix must be an integer")
+        try:
+            prefix = int(prefix_raw)
+        except (TypeError, ValueError):
+            return json_error(400, "prefix must be an integer")
+        cidr = db.normalise_subnet_block(raw_ip, prefix)
+    if cidr is None:
+        return json_error(400, "subnet must be a public IPv4 network between /8 and /32")
+    added = db.add_subnet_block(cidr)
+    if added:
+        db.record_admin_action(_actor(request), "blocked_subnet", cidr)
+    return {"ok": True, "cidr": cidr, "blocked": True, "added": added}
+
+
+@app.delete("/api/subnet-blocks/{cidr:path}")
+def admin_unblock_subnet(request: Request, cidr: str) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    normalized = _normalise_subnet_cidr(cidr)
+    if normalized is None:
+        return json_error(400, "subnet must be a public IPv4 network between /8 and /32")
+    removed = db.remove_subnet_block(normalized)
+    if removed:
+        db.record_admin_action(_actor(request), "unblocked_subnet", normalized)
+    return {"ok": True, "cidr": normalized, "blocked": False, "removed": removed}
+
+
+@app.post("/api/allowlist")
+async def admin_allowlist_add(request: Request) -> Any:
+    """Admin-only: add a trusted scanner IP or CIDR to the allowlist."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    data, error = await _read_json_object(request)
+    if error:
+        return error
+    value = db.normalise_allowlist_entry(str(data.get("value", "")) if data else "")
+    if value is None:
+        return json_error(400, "value must be an IP address or CIDR range")
+    added = db.add_allowlist_entry(value)
+    if added:
+        db.record_admin_action(_actor(request), "allowlisted_ip", value)
+    return {"ok": True, "value": value, "added": added}
+
+
+@app.delete("/api/allowlist/{value:path}")
+def admin_allowlist_remove(request: Request, value: str) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    normalized = db.normalise_allowlist_entry(value)
+    if normalized is None:
+        return json_error(400, "value must be an IP address or CIDR range")
+    removed = db.remove_allowlist_entry(normalized)
+    if removed:
+        db.record_admin_action(_actor(request), "unallowlisted_ip", normalized)
+    return {"ok": True, "value": normalized, "removed": removed}
+
+
+@app.post("/api/events/bulk-delete")
+async def admin_bulk_delete_events(request: Request) -> Any:
+    """Admin-only: delete a list of selected event ids."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    data, error = await _read_json_object(request)
+    if error:
+        return error
+    raw_ids = data.get("ids") if data else None
+    if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 500:
+        return json_error(400, "ids must be a list of 1 to 500 event ids")
+    ids: list[int] = []
+    for raw in raw_ids:
+        if isinstance(raw, bool):
+            return json_error(400, "ids must be integers")
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            return json_error(400, "ids must be integers")
+    deleted = db.delete_events_by_ids(ids)
+    if deleted:
+        db.record_admin_action(
+            _actor(request), "deleted_events", f"bulk deleted {deleted} events"
+        )
+    return {"ok": True, "deleted": deleted}
+
+
+@app.get("/api/saved-filters")
+def api_saved_filters(request: Request) -> Any:
+    if setup_required():
+        return setup_response()
+    if dashboard_requires_auth(request):
+        return api_auth_error()
+    return {"filters": db.list_saved_filters()}
+
+
+@app.post("/api/saved-filters")
+async def admin_save_filter(request: Request) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    data, error = await _read_json_object(request)
+    if error:
+        return error
+    name = str(data.get("name", "")).strip() if data else ""
+    path = str(data.get("path", "")).strip() if data else ""
+    query = str(data.get("query", "")) if data else ""
+    if not name or len(name) > 80:
+        return json_error(400, "name must be 1 to 80 characters")
+    if path not in ("/activity", "/credentials"):
+        return json_error(400, "path must be /activity or /credentials")
+    if len(query) > 2000:
+        return json_error(400, "query is too long")
+    filter_id = db.add_saved_filter(name, path, query)
+    if filter_id is None:
+        return json_error(400, "name is required")
+    db.record_admin_action(_actor(request), "saved_filter_added", name)
+    return {"ok": True, "id": filter_id}
+
+
+@app.delete("/api/saved-filters/{filter_id:int}")
+def admin_delete_saved_filter(request: Request, filter_id: int) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    removed = db.delete_saved_filter(filter_id)
+    if removed:
+        db.record_admin_action(_actor(request), "saved_filter_deleted", str(filter_id))
+    return {"ok": True, "id": filter_id, "removed": removed}
+
+
+@app.get("/api/honeypot-settings")
+def api_honeypot_settings(request: Request) -> Any:
+    if setup_required():
+        return setup_response()
+    if dashboard_requires_auth(request):
+        return api_auth_error()
+    return {**db.honeypot_settings(), "enabled": config.HONEYPOT_ENABLED}
+
+
+@app.put("/api/honeypot-settings")
+async def admin_update_honeypot_settings(request: Request) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    data, error = await _read_json_object(request)
+    if error:
+        return error
+    if data is None:
+        return json_error(400, "json object required")
+    port_raw = data.get("port")
+    banner_raw = data.get("banner")
+    min_raw = data.get("min_events")
+    window_raw = data.get("window_hours")
+    max_raw = data.get("max_ips")
+    if isinstance(port_raw, bool) or not isinstance(port_raw, int):
+        return json_error(400, "port must be an integer")
+    if not 1 <= port_raw <= 65535:
+        return json_error(400, "port must be between 1 and 65535")
+    if not isinstance(banner_raw, str):
+        return json_error(400, "banner must be text")
+    banner = " ".join(banner_raw.split())
+    if not banner or len(banner) > 200:
+        return json_error(400, "banner must be 1 to 200 characters")
+    for name, raw, low, high in (
+        ("min_events", min_raw, 1, 100_000),
+        ("window_hours", window_raw, 0, 87_600),
+        ("max_ips", max_raw, 1, 100_000),
+    ):
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return json_error(400, f"{name} must be an integer")
+        if not low <= raw <= high:
+            return json_error(400, f"{name} must be between {low} and {high}")
+    old = db.honeypot_settings()
+    saved = db.set_honeypot_settings(
+        port=port_raw,
+        banner=banner,
+        min_events=min_raw,
+        window_hours=window_raw,
+        max_ips=max_raw,
+    )
+    if config.HONEYPOT_ENABLED:
+        try:
+            await honeypot.restart()
+        except Exception:
+            log.exception("could not restart honeypot with saved settings")
+            db.set_honeypot_settings(
+                port=old["port"],
+                banner=old["banner"],
+                min_events=old["min_events"],
+                window_hours=old["window_hours"],
+                max_ips=old["max_ips"],
+            )
+            with suppress(Exception):
+                await honeypot.restart()
+            return json_error(400, f"could not listen on port {port_raw}")
+    db.record_admin_action(
+        _actor(request),
+        "honeypot_settings_changed",
+        f"port={saved['port']} banner={len(saved['banner'])} min_events={saved['min_events']} "
+        f"window_hours={saved['window_hours']} max_ips={saved['max_ips']}",
+    )
+    return {"ok": True, **saved, "enabled": config.HONEYPOT_ENABLED}
+
+
+@app.get("/api/backup")
+def admin_download_backup(request: Request) -> Any:
+    """Admin-only: download a consistent SQLite backup file."""
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    fd, path = tempfile.mkstemp(prefix="daygle-backup-", suffix=".db")
+    os.close(fd)
+    dest = Path(path)
+    try:
+        db.backup_to(dest)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        log.exception("could not create backup download")
+        return json_error(500, "could not create backup")
+    db.record_admin_action(
+        _actor(request), "downloaded_backup", f"{dest.stat().st_size} bytes"
+    )
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    return FileResponse(
+        dest,
+        media_type="application/octet-stream",
+        filename=f"honeypot-backup-{stamp}.db",
+        background=BackgroundTask(lambda: dest.unlink(missing_ok=True)),
+    )
+
+
+@app.get("/api/maintenance/integrity")
+def admin_integrity_check(request: Request) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    result = db.integrity_check()
+    return {"ok": result == "ok", "result": result}
+
+
+@app.post("/api/maintenance/vacuum")
+def admin_vacuum(request: Request) -> Any:
+    denied = _admin_guard(request)
+    if denied:
+        return denied
+    before = db.database_size_bytes()
+    try:
+        db.vacuum()
+    except Exception:
+        log.exception("vacuum failed")
+        return json_error(500, "could not vacuum the database")
+    after = db.database_size_bytes()
+    db.record_admin_action(
+        _actor(request), "vacuumed_database", f"before={before} after={after}"
+    )
+    return {"ok": True, "before_bytes": before, "after_bytes": after}
 
 
 @app.delete("/api/events")
@@ -1794,11 +2231,39 @@ def readyz() -> Response:
     )
 
 
+@app.get("/status.json")
+def status_summary() -> Response:
+    """Small public status summary for uptime checks and alerting tools."""
+    db_ok = db.ping()
+    counts = db.get_status_counts() if db_ok else {
+        "events_total": 0, "auth_total": 0, "unique_ips": 0, "last_seen": None
+    }
+    return JSONResponse(
+        {
+            "status": "ok" if db_ok else "unavailable",
+            "uptime_seconds": round(time.monotonic() - _STARTED_MONOTONIC, 1),
+            "database": db_ok,
+            "honeypot": honeypot.listening(),
+            "pending_writes": db.pending_events(),
+            "events_total": counts["events_total"],
+            "unique_ips": counts["unique_ips"],
+            "last_seen": counts["last_seen"],
+        },
+        status_code=200 if db_ok else 503,
+    )
+
+
 @app.get("/metrics")
 def prometheus_metrics() -> Response:
     """Prometheus scrape endpoint; exposes aggregates only, never event rows."""
+    counts = db.get_status_counts()
     metrics.set_gauge("active_connections", honeypot.active_connections())
     metrics.set_gauge("event_writes_pending", db.pending_events())
     metrics.set_gauge("database_size_bytes", db.database_size_bytes())
     metrics.set_gauge("disk_free_bytes", db.disk_free_bytes())
+    metrics.set_gauge("database_up", 1 if db.ping() else 0)
+    metrics.set_gauge("uptime_seconds", round(time.monotonic() - _STARTED_MONOTONIC, 1))
+    metrics.set_gauge("events_total", counts["events_total"])
+    metrics.set_gauge("auth_attempts_total", counts["auth_total"])
+    metrics.set_gauge("unique_ips_total", counts["unique_ips"])
     return Response(metrics.render(), media_type="text/plain; version=0.0.4; charset=utf-8")
