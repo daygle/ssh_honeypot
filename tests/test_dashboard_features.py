@@ -333,3 +333,11 @@ def test_ip_incident_report(admin_client):
     assert admin_client.get("/ip/not-an-ip/report").status_code == 404
     non_global = admin_client.get("/ip/127.0.0.1/report").text
     assert "not applicable" in non_global
+
+
+def test_incident_report_escapes_captured_markup(admin_client):
+    db.record_event("password", "8.8.4.4", 40000, username="<img>", detail="![link](url)")
+    report = admin_client.get("/ip/8.8.4.4/report")
+    assert "&lt;img&gt;" in report.text
+    assert r"!\[link\](url)" in report.text
+    assert admin_client.get("/ip/fe80::1%25eth0/report").status_code == 404

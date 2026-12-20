@@ -15,7 +15,7 @@ import secrets
 import tempfile
 import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
@@ -82,8 +82,12 @@ def admin_enabled() -> bool:
 
 
 def _actor(request: Request) -> str:
-    """Who made an admin request: the session user, the env user, or 'admin'."""
-    return session_admin(request) or config.WEB_ADMIN_USER or "admin"
+    """Who made an admin request: the session user, the configured user, or 'admin'."""
+    username = session_admin(request)
+    if username:
+        return username
+    credentials = _admin_credentials()
+    return credentials[0] if credentials else "admin"
 
 
 def _uptime_label(started: float) -> str:
@@ -135,9 +139,10 @@ def _password_hash(password: str, salt: bytes) -> str:
     ).hex()
 
 
-def _verify_admin_credentials(username: str, password: str) -> bool:
+def _verify_admin_credentials(
+    username: str, password: str, credentials: tuple[str, str, str | None] | None
+) -> bool:
     """Constant-time check of a username/password pair against the admin account."""
-    credentials = _admin_credentials()
     if not credentials:
         return False
     expected_user, expected_password, salt = credentials
@@ -158,7 +163,7 @@ class AuthThrottled(Exception):
 
 
 _AUTH_CACHE: dict[str, tuple[float, bool]] = {}
-_AUTH_FAILURES: dict[str, list[float]] = defaultdict(list)
+_AUTH_FAILURES: OrderedDict[str, list[float]] = OrderedDict()
 _AUTH_LOCK = threading.Lock()
 _AUTH_CACHE_MAX = 2048
 # Cap the per-IP throttle map so a distributed failed-login spray cannot grow
@@ -236,9 +241,9 @@ def _trusted_client_ip(request: Request) -> str | None:
     return peer
 
 
-def _auth_cache_key(request: Request) -> str:
+def _auth_cache_key(request: Request, credentials: tuple[str, str, str | None]) -> str:
     raw = request.headers.get("Authorization", "").encode("utf-8", "replace")
-    return hashlib.sha256(raw).hexdigest()
+    return hmac.digest(repr(credentials).encode(), raw, "sha256").hex()
 
 
 def _auth_cache_get(key: str) -> bool | None:
@@ -287,23 +292,15 @@ def _check_throttle(key: str) -> None:
             raise AuthThrottled
 
 
-def _trim_auth_failures() -> None:
-    """Evict least-recently-active keys. Caller must hold _AUTH_LOCK."""
-    overflow = len(_AUTH_FAILURES) - _AUTH_FAILURES_MAX
-    if overflow <= 0:
-        return
-    oldest = sorted(_AUTH_FAILURES, key=lambda k: _AUTH_FAILURES[k][-1])[:overflow]
-    for key in oldest:
-        _AUTH_FAILURES.pop(key, None)
-
-
 def _record_auth_failure(key: str) -> None:
     now = time.monotonic()
     with _AUTH_LOCK:
         bucket = [t for t in _AUTH_FAILURES.get(key, []) if now - t < config.AUTH_FAILURE_WINDOW_SECONDS]
         bucket.append(now)
         _AUTH_FAILURES[key] = bucket
-        _trim_auth_failures()
+        _AUTH_FAILURES.move_to_end(key)
+        while len(_AUTH_FAILURES) > _AUTH_FAILURES_MAX:
+            _AUTH_FAILURES.popitem(last=False)
         metrics.inc("auth_failures_total")
 
 
@@ -387,12 +384,13 @@ def _basic_admin_auth(request: Request) -> bool:
     Successful Basic-auth headers are cached briefly so API polling does not run
     PBKDF2 on every request. Failed attempts are throttled per source IP.
     """
-    if not _admin_credentials():
-        return False
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Basic "):
         return False
-    cache_key = _auth_cache_key(request)
+    credentials = _admin_credentials()
+    if not credentials:
+        return False
+    cache_key = _auth_cache_key(request, credentials)
     cached = _auth_cache_get(cache_key)
     if cached is not None:
         return cached
@@ -404,7 +402,7 @@ def _basic_admin_auth(request: Request) -> bool:
     except (IndexError, ValueError):
         _record_auth_failure(_basic_throttle_key(ip))
         return False
-    if not _verify_admin_credentials(user, password):
+    if not _verify_admin_credentials(user, password, credentials):
         _record_auth_failure(_basic_throttle_key(ip))
         return False
     _clear_auth_failures(_basic_throttle_key(ip))
@@ -415,12 +413,11 @@ def _basic_admin_auth(request: Request) -> bool:
 def admin_auth(request: Request) -> bool:
     """True for a signed-in session, or valid Basic credentials.
 
-    A session cookie is accepted only for same-origin requests, so a cross-site
-    request cannot drive admin actions with a borrowed cookie.
+    Browsers may attach cookies or Basic credentials to cross-site requests.
     """
-    if session_admin(request):
-        return request.method in SAFE_METHODS or not _from_other_site(request)
-    return _basic_admin_auth(request)
+    if request.method not in SAFE_METHODS and _from_other_site(request):
+        return False
+    return bool(session_admin(request)) or _basic_admin_auth(request)
 
 
 def login_redirect(request: Request) -> RedirectResponse:
@@ -450,6 +447,16 @@ def api_auth_error() -> Response:
     return json_error(401, "dashboard authentication required")
 
 
+async def _limited_body(request: Request, limit: int) -> bytearray | None:
+    """Stop consuming even chunked requests as soon as they exceed the limit."""
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limit:
+            return None
+        body.extend(chunk)
+    return body
+
+
 async def _read_json_object(
     request: Request, max_bytes: int = 65536
 ) -> tuple[dict[str, Any] | None, JSONResponse | None]:
@@ -457,12 +464,14 @@ async def _read_json_object(
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
         return None, json_error(415, "content-type must be application/json")
-    body = await request.body()
-    if len(body) > max_bytes:
+    body = await _limited_body(request, max_bytes)
+    if body is None:
         return None, json_error(413, "request body is too large")
     try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
-    except ValueError:
+        data = json.loads(body.decode("utf-8"))
+        # Escaped unpaired surrogates cannot be stored in SQLite or hashed as UTF-8.
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError):
         return None, json_error(400, "invalid json")
     if not isinstance(data, dict):
         return None, json_error(400, "json object required")
@@ -756,8 +765,8 @@ async def setup_admin(request: Request) -> Any:
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         return HTMLResponse("Invalid setup form.", status_code=415, headers={"Cache-Control": "no-store"})
-    body = await request.body()
-    if len(body) > 4096:
+    body = await _limited_body(request, 4096)
+    if body is None:
         return HTMLResponse("Setup form is too large.", status_code=413, headers={"Cache-Control": "no-store"})
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     submitted_token = values.get("setup_key", [""])[0]
@@ -787,7 +796,7 @@ async def setup_admin(request: Request) -> Any:
         )
 
     salt = secrets.token_bytes(16)
-    password_hash = _password_hash(password, salt)
+    password_hash = await asyncio.to_thread(_password_hash, password, salt)
     if not db.complete_admin_setup(
         username, salt.hex(), password_hash, submitted_token, require_token=token_ok
     ):
@@ -850,8 +859,8 @@ async def login_submit(request: Request) -> Any:
         )
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         return login_page(request, error="Invalid sign-in form.", status_code=415)
-    body = await request.body()
-    if len(body) > 4096:
+    body = await _limited_body(request, 4096)
+    if body is None:
         return login_page(request, error="Sign-in form is too large.", status_code=413)
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
     username = values.get("username", [""])[0].strip()
@@ -884,7 +893,8 @@ async def login_submit(request: Request) -> Any:
             next_path=next_path,
             status_code=429,
         )
-    if not _verify_admin_credentials(username, password):
+    credentials = _admin_credentials()
+    if not credentials or not await asyncio.to_thread(_verify_admin_credentials, username, password, credentials):
         _record_auth_failure(throttle_key)
         return login_page(
             request,
@@ -895,7 +905,10 @@ async def login_submit(request: Request) -> Any:
         )
     _clear_auth_failures(throttle_key)
     token = secrets.token_urlsafe(32)
-    db.create_admin_session(_hash_session_token(token), username, config.SESSION_TTL_HOURS)
+    if not db.create_admin_session(
+        _hash_session_token(token), username, config.SESSION_TTL_HOURS, expected_salt=credentials[2]
+    ):
+        return login_page(request, error="Credentials changed. Please sign in again.", status_code=401)
     response = RedirectResponse(next_path, status_code=303)
     response.set_cookie(
         SESSION_COOKIE_NAME,
@@ -925,7 +938,6 @@ def logout(request: Request) -> Response:
     return response
 
 
-DASHBOARD_PAGES = frozenset({"overview", "activity", "credentials", "feed", "settings"})
 EVENTS_PER_PAGE = 25
 PAGE_SIZES = (25, 50, 100)
 EVENT_SORTS = ("time", "ip", "username")
@@ -1491,6 +1503,8 @@ def ip_report(request: Request, ip_address: str) -> Any:
         address = ipaddress.ip_address(ip_address.strip())
     except ValueError:
         return PlainTextResponse("Not found\n", status_code=404)
+    if getattr(address, "scope_id", None) is not None:
+        return PlainTextResponse("Not found\n", status_code=404)
     ip = str(address)
     summary = db.get_ip_summary(ip)
     events, _ = db.get_ip_events(ip, limit=100)
@@ -1544,7 +1558,7 @@ def api_stats(request: Request) -> Any:
 def api_ips(
     request: Request,
     limit: int = Query(default=config.API_IP_LIMIT, ge=1, le=config.API_IP_LIMIT),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=2**63 - 1),
 ) -> Any:
     if setup_required():
         return setup_response()
@@ -1639,7 +1653,7 @@ def admin_unblock_ip(request: Request, ip: str) -> Any:
 @app.post("/api/blocklist-bulk")
 async def admin_block_ips(request: Request) -> Any:
     """Admin-only: add many addresses to the manual blocklist."""
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
     data, error = await _read_json_object(request)
@@ -1682,7 +1696,7 @@ def _normalise_subnet_cidr(raw: str) -> str | None:
 @app.post("/api/subnet-blocks")
 async def admin_block_subnet(request: Request) -> Any:
     """Admin-only: block a whole public IPv4 subnet (for example a /24)."""
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
     data, error = await _read_json_object(request)
@@ -1693,7 +1707,7 @@ async def admin_block_subnet(request: Request) -> Any:
     else:
         raw_ip = str(data.get("ip", "")) if data else ""
         prefix_raw = data.get("prefix", 24) if data else 24
-        if isinstance(prefix_raw, bool):
+        if isinstance(prefix_raw, (bool, float)):
             return json_error(400, "prefix must be an integer")
         try:
             prefix = int(prefix_raw)
@@ -1725,7 +1739,7 @@ def admin_unblock_subnet(request: Request, cidr: str) -> Any:
 @app.post("/api/allowlist")
 async def admin_allowlist_add(request: Request) -> Any:
     """Admin-only: add a trusted scanner IP or CIDR to the allowlist."""
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
     data, error = await _read_json_object(request)
@@ -1757,7 +1771,7 @@ def admin_allowlist_remove(request: Request, value: str) -> Any:
 @app.post("/api/events/bulk-delete")
 async def admin_bulk_delete_events(request: Request) -> Any:
     """Admin-only: delete a list of selected event ids."""
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
     data, error = await _read_json_object(request)
@@ -1768,12 +1782,15 @@ async def admin_bulk_delete_events(request: Request) -> Any:
         return json_error(400, "ids must be a list of 1 to 500 event ids")
     ids: list[int] = []
     for raw in raw_ids:
-        if isinstance(raw, bool):
+        if isinstance(raw, (bool, float)):
             return json_error(400, "ids must be integers")
         try:
-            ids.append(int(raw))
+            event_id = int(raw)
         except (TypeError, ValueError):
             return json_error(400, "ids must be integers")
+        if not 0 <= event_id <= 2**63 - 1:
+            return json_error(400, "event id out of range")
+        ids.append(event_id)
     deleted = db.delete_events_by_ids(ids)
     if deleted:
         db.record_admin_action(
@@ -1793,7 +1810,7 @@ def api_saved_filters(request: Request) -> Any:
 
 @app.post("/api/saved-filters")
 async def admin_save_filter(request: Request) -> Any:
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
     data, error = await _read_json_object(request)
@@ -1820,7 +1837,7 @@ def admin_delete_saved_filter(request: Request, filter_id: int) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
-    removed = db.delete_saved_filter(filter_id)
+    removed = filter_id < 2**63 and db.delete_saved_filter(filter_id)
     if removed:
         db.record_admin_action(_actor(request), "saved_filter_deleted", str(filter_id))
     return {"ok": True, "id": filter_id, "removed": removed}
@@ -1837,7 +1854,7 @@ def api_honeypot_settings(request: Request) -> Any:
 
 @app.put("/api/honeypot-settings")
 async def admin_update_honeypot_settings(request: Request) -> Any:
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
     data, error = await _read_json_object(request)
@@ -1978,6 +1995,9 @@ def admin_purge(request: Request) -> Any:
         if older_hours < 1:
             return json_error(400, "older_than_hours must be >= 1")
 
+        if older_hours > (datetime.now(UTC) - datetime.min.replace(tzinfo=UTC)).days * 24:
+            return json_error(400, "older_than_hours exceeds the supported date range")
+
     ips_raw = request.query_params.get("ips", "")
     ips = [ip.strip() for ip in ips_raw.split(",") if ip.strip()] if ips_raw else []
 
@@ -2031,28 +2051,22 @@ async def admin_update_retention(request: Request) -> Any:
 
     Body (JSON): {"retention_days": <int >= 0>}
 
-    retention_days = 0 disables age-based purging. retention_days >= 1 sets the
-    GUI retention window; it does not purge automatically (use /api/events with
-    older_than_hours, or the Purge now button, to remove old events).
+    Zero disables age-based purging. When automatic retention is enabled,
+    the worker applies a positive window on its next pass.
     """
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
 
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        return json_error(415, "content-type must be application/json")
-
-    body = await request.body()
-    if len(body) > 4096:
-        return json_error(413, "request body is too large")
-    try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
-    except ValueError:
-        return json_error(400, "invalid json")
+    data, error = await _read_json_object(request, 4096)
+    if error:
+        return error
 
     raw = data.get("retention_days") if isinstance(data, dict) else None
     if raw is None:
         return json_error(400, "retention_days is required")
+    if isinstance(raw, (bool, float)):
+        return json_error(400, "retention_days must be an integer")
     try:
         days = int(raw)
     except (TypeError, ValueError):
@@ -2077,22 +2091,16 @@ async def admin_update_password_min_length(request: Request) -> Any:
 
     Body (JSON): {"password_min_length": <int 8-128>}
     """
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        return json_error(415, "content-type must be application/json")
-    body = await request.body()
-    if len(body) > 4096:
-        return json_error(413, "request body is too large")
-    try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
-    except ValueError:
-        return json_error(400, "invalid json")
+    data, error = await _read_json_object(request, 4096)
+    if error:
+        return error
     raw = data.get("password_min_length") if isinstance(data, dict) else None
     if raw is None:
         return json_error(400, "password_min_length is required")
-    if isinstance(raw, bool):
+    if isinstance(raw, (bool, float)):
         return json_error(400, "password_min_length must be an integer")
     try:
         length = int(raw)
@@ -2112,27 +2120,21 @@ async def admin_change_password(request: Request) -> Any:
     Every dashboard session is revoked afterwards, so a leaked cookie stops
     working as soon as the password rotates.
     """
-    denied = _admin_guard(request)
+    denied = await asyncio.to_thread(_admin_guard, request)
     if denied:
         return denied
-    store = db.admin_credentials()
-    if store is None:
+    credentials = _admin_credentials()
+    if not credentials or credentials[2] is None:
         return json_error(409, "this install signs in with WEB_ADMIN_USER/WEB_ADMIN_PASS")
-    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-        return json_error(415, "content-type must be application/json")
-    body = await request.body()
-    if len(body) > 4096:
-        return json_error(413, "request body is too large")
-    try:
-        data = json.loads(body.decode("utf-8", errors="replace"))
-    except ValueError:
-        return json_error(400, "invalid json")
+    data, error = await _read_json_object(request, 4096)
+    if error:
+        return error
 
     current = data.get("current_password") if isinstance(data, dict) else None
     new_password = data.get("new_password") if isinstance(data, dict) else None
     if not isinstance(current, str) or not isinstance(new_password, str):
         return json_error(400, "current_password and new_password are required")
-    if not _verify_admin_credentials(store["username"], current):
+    if not await asyncio.to_thread(_verify_admin_credentials, credentials[0], current, credentials):
         return json_error(403, "current password is not correct")
     min_length = db.password_min_length()
     if len(new_password) < min_length:
@@ -2141,10 +2143,11 @@ async def admin_change_password(request: Request) -> Any:
         return json_error(400, "new_password must be 1024 characters or fewer")
 
     salt = secrets.token_bytes(16)
-    if not db.update_admin_password(salt.hex(), _password_hash(new_password, salt)):
-        return json_error(409, "no stored admin account to update")
-    revoked = db.delete_all_admin_sessions()
-    db.record_admin_action(_actor(request), "password_changed", f"{revoked} sessions revoked")
+    password_hash = await asyncio.to_thread(_password_hash, new_password, salt)
+    revoked = db.update_admin_password(salt.hex(), password_hash, expected_salt=credentials[2])
+    if revoked is None:
+        return json_error(409, "admin credentials changed during update")
+    db.record_admin_action(credentials[0], "password_changed", f"{revoked} sessions revoked")
     log.info("admin password changed; %d sessions revoked", revoked)
     response = JSONResponse({"changed": True, "sessions_revoked": revoked})
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
@@ -2158,8 +2161,9 @@ def admin_sign_out_all(request: Request) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
+    actor = _actor(request)
     revoked = db.delete_all_admin_sessions()
-    db.record_admin_action(_actor(request), "signed_out_all", f"{revoked} sessions revoked")
+    db.record_admin_action(actor, "signed_out_all", f"{revoked} sessions revoked")
     response = JSONResponse({"revoked": revoked})
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     response.headers["Cache-Control"] = "no-store"
@@ -2183,7 +2187,7 @@ def admin_delete_event(request: Request, event_id: int) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
-    ok = db.delete_event(event_id)
+    ok = event_id < 2**63 and db.delete_event(event_id)
     if not ok:
         return json_error(404, "event not found")
     return {"deleted": event_id, "ok": True}

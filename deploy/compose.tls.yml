@@ -3,10 +3,11 @@
 #   DOMAIN=honeypot.example.com \
 #     docker compose -f docker-compose.yml -f deploy/compose.tls.yml up -d
 #
-# Only expose 80/443 to the internet. The base compose file still publishes
-# 8080; firewall it or remove that mapping so Caddy is the only entry point.
+# Keep SSH published and route dashboard traffic through Caddy only.
 services:
   daygle-ssh-honeypot:
+    ports: !override
+      - "22:22"
     environment:
       # Caddy runs on a Docker bridge network and sets X-Forwarded-For. Trust
       # the private Docker ranges so auth throttling sees real client IPs.

@@ -1833,8 +1833,8 @@
         retentionStatusMsg('Enter a whole number of days (1-9999).', 'err');
         return;
       }
-      days = Math.floor(Number(raw));
-      if (days < 1 || days > 9999) {
+      days = Number(raw);
+      if (!Number.isInteger(days) || days < 1 || days > 9999) {
         retentionStatusMsg('Enter a whole number of days between 1 and 9999, or tick "Keep every event".', 'err');
         return;
       }

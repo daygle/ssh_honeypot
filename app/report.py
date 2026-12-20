@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import re
 from typing import Any
 
 
@@ -9,7 +11,8 @@ def _cell(value: Any, limit: int = 160) -> str:
     text = " ".join(str(value if value is not None else "-").split())
     if len(text) > limit:
         text = text[: limit - 3] + "..."
-    return text.replace("|", "\\|") or "-"
+    # Captured text must stay literal when viewed in a Markdown renderer.
+    return re.sub(r"([\\|`*~_\[\]])", r"\\\1", html.escape(text, quote=False)) or "-"
 
 
 def render_incident_report(
