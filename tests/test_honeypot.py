@@ -120,3 +120,15 @@ def test_host_key_created_private(tmp_path, monkeypatch):
     assert path.stat().st_mode & 0o777 == 0o600
     reloaded = honeypot._load_or_create_host_key()
     assert reloaded.get_fingerprint() == key.get_fingerprint()
+
+
+def test_unexpected_authentication_aborts_before_opening_a_session():
+    from unittest.mock import Mock
+
+    server = honeypot.DaygleSSHServer()
+    server._conn = Mock()
+    server.auth_completed()
+    server._conn.abort.assert_called_once_with()
+    assert server.session_requested() is False
+    assert server.connection_requested("localhost", 80, "localhost", 1000) is False
+    assert server.server_requested("localhost", 80) is False

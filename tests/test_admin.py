@@ -99,12 +99,14 @@ class TestFirstRunAdminSetup:
             # The token is delivered out of band, never in the redirect.
             assert setup.headers["location"] == "/setup"
             no_link = c.get("/setup")
-            assert no_link.status_code == 404
+            assert no_link.status_code == 200
             assert no_link.headers["cache-control"] == "no-store"
             assert "docker compose exec daygle-ssh-honeypot cat" in no_link.text
-            assert "/setup?key=" in no_link.text
+            assert 'name="setup_key"' in no_link.text
+            assert "test-setup-key" not in no_link.text
+            assert "Create admin account" not in c.get("/setup?key=test-setup-key").text
             assert 'href="/login"' in no_link.text
-            page = c.get("/setup?key=test-setup-key")
+            page = c.post("/setup", data={"setup_key": "test-setup-key"})
             assert page.status_code == 200
             assert page.headers["cache-control"] == "no-store"
             assert "Create admin account" in page.text
@@ -113,7 +115,7 @@ class TestFirstRunAdminSetup:
                 "password": "a-long-first-run-password",
                 "password_confirm": "a-long-first-run-password",
             })
-            assert missing_key.status_code == 404
+            assert missing_key.status_code == 403
             assert db.admin_setup_required()
 
             invalid = c.post("/setup", data={
@@ -161,14 +163,14 @@ class TestFirstRunAdminSetup:
 
     def test_non_ascii_setup_key_is_rejected_without_a_server_error(self, fresh_setup):
         with TestClient(app) as c:
-            assert c.get("/setup?key=caf%C3%A9").status_code == 404
+            assert c.get("/setup?key=caf%C3%A9").status_code == 200
             response = c.post("/setup", data={
                 "username": "owner",
                 "password": "a-long-first-run-password",
                 "password_confirm": "a-long-first-run-password",
                 "setup_key": "caf\u00e9",
             })
-            assert response.status_code == 404
+            assert response.status_code == 403
             assert db.admin_setup_required()
 
     def test_setup_password_confirmation_required(self, fresh_setup):
@@ -186,6 +188,7 @@ class TestFirstRunAdminSetup:
 
 class TestSetupNetworkExposure:
     def test_private_client_creates_the_account_without_a_token(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", True)
         monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
         monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
         password = "a-long-private-network-password"
@@ -211,10 +214,11 @@ class TestSetupNetworkExposure:
         assert not db.setup_token_path().exists()
 
     def test_public_client_still_needs_the_token(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", True)
         monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
         monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
         with TestClient(app, client=("93.184.216.34", 50000)) as c:
-            assert c.get("/setup").status_code == 404
+            assert 'id="setup_key"' in c.get("/setup").text
             blocked = c.post(
                 "/setup",
                 data={
@@ -223,7 +227,7 @@ class TestSetupNetworkExposure:
                     "password_confirm": "an-attacker-password",
                 },
             )
-            assert blocked.status_code == 404
+            assert blocked.status_code == 403
         assert db.admin_credentials() is None
 
     def test_forwarded_request_from_an_unlisted_proxy_is_not_local(
@@ -232,11 +236,12 @@ class TestSetupNetworkExposure:
         monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
         monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
         monkeypatch.setattr(config, "TRUSTED_PROXIES", ())
+        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", True)
         forwarded = {"X-Forwarded-For": "192.168.1.40"}
         # The peer is private, but the header shows the request was proxied by
         # an address we do not trust, so the form must not open.
         with TestClient(app, client=("192.168.1.40", 50000)) as c:
-            assert c.get("/setup", headers=forwarded).status_code == 404
+            assert 'id="setup_key"' in c.get("/setup", headers=forwarded).text
             blocked = c.post(
                 "/setup",
                 data={
@@ -246,18 +251,19 @@ class TestSetupNetworkExposure:
                 },
                 headers=forwarded,
             )
-            assert blocked.status_code == 404
+            assert blocked.status_code == 403
         assert db.admin_credentials() is None
 
     def test_listed_proxy_resolves_the_forwarded_client(self, fresh_setup, monkeypatch):
+        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", True)
         monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
         monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
         monkeypatch.setattr(config, "TRUSTED_PROXIES", ("10.1.2.3",))
         with TestClient(app, client=("10.1.2.3", 50000)) as c:
             remote = c.get("/setup", headers={"X-Forwarded-For": "93.184.216.34"})
-            assert remote.status_code == 404
+            assert 'id="setup_key"' in remote.text
             local = c.get("/setup", headers={"X-Forwarded-For": "192.168.1.9"})
-            assert local.status_code == 200
+            assert "Create admin account" in local.text
 
     def test_the_server_does_not_resolve_forwarded_headers_by_itself(self, monkeypatch):
         # uvicorn's default proxy handling trusts X-Forwarded-For from loopback
@@ -273,12 +279,11 @@ class TestSetupNetworkExposure:
         runpy.run_module("app", run_name="__main__")
         assert seen.get("proxy_headers") is False
 
-    def test_local_setup_can_be_switched_off(self, fresh_setup, monkeypatch):
+    def test_local_setup_requires_token_by_default(self, fresh_setup, monkeypatch):
         monkeypatch.setattr(config, "WEB_ADMIN_USER", "")
         monkeypatch.setattr(config, "WEB_ADMIN_PASS", "")
-        monkeypatch.setattr(config, "SETUP_TRUST_LOCAL_NETWORK", False)
         with TestClient(app, client=("10.0.0.5", 50000)) as c:
-            assert c.get("/setup").status_code == 404
+            assert 'id="setup_key"' in c.get("/setup").text
 
 
 class TestAdminAuthGate:
@@ -499,7 +504,8 @@ class TestLoginSessions:
             assert res.status_code == 401
             assert c.get("/", follow_redirects=False).status_code == 303
 
-    def test_sign_in_requires_a_configured_account(self):
+    def test_sign_in_requires_a_configured_account(self, monkeypatch):
+        monkeypatch.setattr(config, "ALLOW_LEGACY_PUBLIC_DASHBOARD", True)
         config.WEB_ADMIN_USER = ""
         config.WEB_ADMIN_PASS = ""
         try:
@@ -528,14 +534,15 @@ class TestExistingInstallSetup:
         assert token
         assert db.setup_token_path().read_text(encoding="utf-8").strip() == token
         assert db.validate_setup_token(token)
-        # The upgraded install is not pushed back through first-run setup.
+        # The old schema marker remains unchanged, but access now requires enrollment.
         assert not db.admin_setup_required()
 
         password = "a-long-existing-install-password"
         with TestClient(app) as c:
-            assert c.get("/", follow_redirects=False).status_code == 200
+            for path in ("/", "/api/stats", "/credentials", "/export.csv"):
+                assert c.get(path, follow_redirects=False).headers["location"] == "/setup"
 
-            form = c.get("/setup", params={"key": token})
+            form = c.post("/setup", data={"setup_key": token})
             assert form.status_code == 200
             assert "Create admin account" in form.text
 
@@ -837,7 +844,7 @@ class TestPasswordMinLengthSetting:
         config.WEB_ADMIN_USER, config.WEB_ADMIN_PASS = "", ""
         db.set_password_min_length(20)
         with TestClient(app) as c:
-            page = c.get("/setup?key=test-setup-key")
+            page = c.post("/setup", data={"setup_key": "test-setup-key"})
             assert page.status_code == 200
             assert 'minlength="20"' in page.text
             assert "at least 20 characters" in page.text
@@ -1078,3 +1085,26 @@ def test_invalid_json_and_numeric_limits(admin_client):
     for body in (b"[" * 1500, b'{"x":1e999}', br'{"x":"\ud800"}'):
         assert c.put("/api/retention", content=body, headers=headers).status_code == 400
     assert c.put("/api/retention", content=b" " * 4097, headers=headers).status_code == 413
+
+
+@pytest.mark.parametrize("peer", ["192.168.1.12", "10.2.0.2", "172.16.0.5", "fd00::1", "::ffff:192.168.0.7"])
+def test_lan_dashboard_still_requires_login(monkeypatch, peer):
+    monkeypatch.setattr(config, "WEB_LAN_ONLY", True)
+    monkeypatch.setattr(config, "WEB_ADMIN_USER", "owner")
+    monkeypatch.setattr(config, "WEB_ADMIN_PASS", "test-password")
+    with TestClient(app, client=(peer, 50000)) as c:
+        assert c.get("/api/stats").status_code == 401
+        assert c.get("/api/stats", auth=("owner", "test-password")).status_code == 200
+
+
+def test_lan_filter_applies_before_setup_and_public_routes(monkeypatch):
+    monkeypatch.setattr(config, "WEB_LAN_ONLY", True)
+    monkeypatch.setattr(config, "TRUSTED_PROXIES", ("172.16.0.2",))
+    with TestClient(app, client=("203.0.113.7", 50000)) as c:
+        for path in ("/setup", "/login", "/api/stats", "/ssh-blocklist.txt", "/metrics"):
+            assert c.get(path).status_code == 403
+    with TestClient(app, client=("172.16.0.2", 50000)) as c:
+        assert c.get("/healthz").status_code == 403
+        assert c.get("/healthz", headers={"X-Forwarded-For": "192.168.1.2, invalid"}).status_code == 403
+        assert c.get("/healthz", headers={"X-Forwarded-For": "203.0.113.7"}).status_code == 403
+        assert c.get("/healthz", headers={"X-Forwarded-For": "192.168.1.12"}).status_code == 200

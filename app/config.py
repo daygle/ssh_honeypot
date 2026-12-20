@@ -42,7 +42,8 @@ HONEYPOT_BANNER = os.environ.get("HONEYPOT_BANNER", "OpenSSH_8.9p1 Ubuntu-3ubunt
 
 # Dashboard -----------------------------------------------------------------
 
-WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - dashboard is published deliberately
+WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - LAN access
+WEB_LAN_ONLY = _flag("WEB_LAN_ONLY", True)
 # Some hosting platforms inject PORT; standalone runs use WEB_PORT.
 WEB_PORT = _int("WEB_PORT", _int("PORT", 8080))
 
@@ -72,12 +73,9 @@ PASSWORD_MIN_LENGTH = min(128, max(8, _int("PASSWORD_MIN_LENGTH", 12)))
 # The one-time setup token expires after this many minutes. The token is also
 # written to DATA_DIR/setup_token (mode 0600) so it is not printed in logs.
 SETUP_TOKEN_TTL_MINUTES = max(1, _int("SETUP_TOKEN_TTL_MINUTES", 1440))
-# First-run setup is open without a token to loopback, private and link-local
-# clients, so a new install creates its admin account straight from /setup and
-# stores only a salted hash. Public clients still need the one-time token, which
-# keeps the first internet visitor from claiming the account. Set to 0 to
-# require the token from every address.
-SETUP_TRUST_LOCAL_NETWORK = _flag("SETUP_TRUST_LOCAL_NETWORK", True)
+# Private IPs may belong to proxies or other tenants.
+SETUP_TRUST_LOCAL_NETWORK = _flag("SETUP_TRUST_LOCAL_NETWORK", False)
+ALLOW_LEGACY_PUBLIC_DASHBOARD = _flag("ALLOW_LEGACY_PUBLIC_DASHBOARD", False)
 
 # Storage growth ------------------------------------------------------------
 # Automatic retention enforcement and a last-resort disk guard. Age retention

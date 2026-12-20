@@ -53,7 +53,16 @@ docker compose logs -f
 
 The `sudo` commands above are host administration: installing Docker, editing `sshd_config`, loading firewall rules. Everything else runs as your normal user, as the quick start clones into `$HOME/ssh_honeypot`. Once the `docker` group is applied, `docker compose` needs no `sudo` - the daemon binds port 22 on the container's behalf, so root gains nothing there. `newgrp docker` switches the current shell to the new group; logging in again does the same for later shells.
 
-Dashboard: `http://your-server:8080`.
+Open `http://<server-LAN-IP>:8080/setup` on the LAN. For example, a server at
+`192.168.1.10` uses `http://192.168.1.10:8080/setup`. Use HTTPS or an SSH
+tunnel before sending secrets across a network you cannot fully trust.
+
+**Keep the management port off the internet.** Set `DASHBOARD_BIND_IP` in
+`.env` to the server's LAN IPv4 address before starting Compose. Otherwise
+Docker publishes 8080 on all IPv4 interfaces. Allow TCP 8080 only from your
+management subnet at the router and Docker-aware host firewall. Never forward
+8080 from the WAN. The web app also filters source addresses, but NAT and
+proxies can obscure them. These restrictions do not change SSH on port 22.
 
 Stop / remove:
 
@@ -117,7 +126,7 @@ host: without it there is no way back from a migration you regret.
 
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
-3. On the first run, open `http://your-server:8080` and create the admin account at `/setup`. Setup needs no token from the machine itself or a private-network address (`SETUP_TRUST_LOCAL_NETWORK=1`, the default) and stores a salted PBKDF2 hash in the database. From a public address setup instead requires the one-time token in the data volume (`docker compose exec daygle-ssh-honeypot cat /data/setup_token`), opened as `http://your-server:8080/setup?key=<token>`; that file is mode 0600, its token expires after `SETUP_TOKEN_TTL_MINUTES` (24 hours by default), and the next start after it expires writes a new one. Setup closes as soon as an account exists, including on installs upgraded from before this feature, so you never have to edit environment variables to create one. Use HTTPS if accessing the setup page remotely.
+3. Read the one-time token with `docker compose exec daygle-ssh-honeypot cat /data/setup_token`. Paste it into the form at `/setup`, then create your administrator account. Existing installations without an account also require this step. Old token URLs no longer work.
 4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or in the settings drawer when the nav is collapsed on a phone, to end the session. To read the IP list open `http://your-server:8080/ssh-blocklist.txt`; it needs no sign-in. A firewall can also consume the `blocklist` CLI (see [Blocklist enforcement](#blocklist-enforcement)).
 
 ## Development
@@ -154,7 +163,10 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `DATE_FORMAT` | `%Y-%m-%d %H:%M:%S %Z` | Default date/time display format |
 | `RELATIVE_FORMAT` | `compact` | Default relative-time style: `compact` or `verbose` |
 | `SETUP_TOKEN_TTL_MINUTES` | `1440` | How long the one-time setup link stays valid |
-| `SETUP_TRUST_LOCAL_NETWORK` | `1` | Allow first-run setup without a token from loopback, private or link-local addresses; set `0` to always require the token |
+| `SETUP_TRUST_LOCAL_NETWORK` | `0` | Leave disabled to require the one-time token even on the LAN |
+| `WEB_LAN_ONLY` | `1` | Limit all HTTP endpoints to loopback, RFC 1918 IPv4 and IPv6 unique-local addresses |
+| `DASHBOARD_BIND_IP` | `0.0.0.0` | Compose host binding for TCP 8080. Prefer the server's LAN IP |
+| `ALLOW_LEGACY_PUBLIC_DASHBOARD` | `0` | Compatibility option for old databases without accounts. Enabling it exposes recorded data to anyone who can reach the dashboard |
 | `STORE_CREDENTIALS` | `1` | Set `0` to store `[redacted]` instead of captured passwords/public-key fingerprints |
 | `AUTH_FAILURE_LIMIT` | `10` | Failed dashboard logins per source IP before `429` |
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
@@ -176,16 +188,11 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `BLOCKLIST_MAX_IPS` | `10000` | Maximum addresses emitted by one blocklist run |
 | `TRUSTED_PROXIES` | unset | Comma-separated proxy IPs/CIDRs allowed to set `X-Forwarded-For`; required for first-run setup to trust the real client address |
 
-On a fresh install, open `/setup` from the server or a private-network machine
-and create the admin username and password there; no token is needed from those
-addresses, and the form stores a salted PBKDF2 hash. From a public address the
-same form needs the one-time token in `DATA_DIR/setup_token`; keep that link
-private and use HTTPS while creating the account. Databases from before this
-setup feature keep their current access settings and are also handed a one-time
-setup token, so an account can be created whenever you are ready. For
-Docker Compose, you can alternatively provide `WEB_ADMIN_USER` and
-`WEB_ADMIN_PASS` in the environment before `docker compose up -d`; configured
-credentials skip setup.
+The setup token is stored in `DATA_DIR/setup_token` with mode 0600 and
+expires after 24 hours by default. Restart after expiry to generate a new
+token. Submit it in the form, never in a URL. The account uses a salted
+PBKDF2 password hash. Providing both `WEB_ADMIN_USER` and `WEB_ADMIN_PASS`
+before startup skips enrollment.
 
 After setup, the dashboard, stats, IP feed, and CSV export require signing in
 at `/login` with that account. The browser holds an HttpOnly session cookie
@@ -301,7 +308,7 @@ maintenance CLI, run on the Docker host:
   and applies the result to an nftables set (setup below). It needs no open HTTP
   port and no dashboard credentials.
 
-`GET /ssh-blocklist.txt` is a public plain-text feed and needs no password. It
+`GET /ssh-blocklist.txt` is an unauthenticated plain-text feed within the allowed network and needs no password. It
 returns every address ever seen, or the threshold-filtered list with
 `?min_events=5&window_hours=24`. Add `?format=fail2ban`, `iptables`, `nftables`
 or `json` for those formats; fail2ban and firewall formats merge adjacent
@@ -355,17 +362,12 @@ auth throttling and request logs see the real client address from
 TLS overlay requires Docker Compose 2.24.4 or newer. It keeps SSH on port 22
 and removes the direct host mapping for dashboard port 8080.
 
-**Always list your proxy in `TRUSTED_PROXIES`.** First-run setup trusts loopback
-and private-network clients so a new install needs no token, and it decides that
-from the client address. A proxy that forwards to the dashboard over loopback or
-a private address also sends `X-Forwarded-For`; a forwarded request from a peer
-that is not in `TRUSTED_PROXIES` is treated as an unknown origin, so `/setup`
-falls back to requiring the one-time token instead of trusting the proxy's
-address. Listing the proxy's address or network makes the real client address
-count: a public visitor needs the token, a private one does not. The dashboard
-resolves `X-Forwarded-For` itself and starts uvicorn with its own proxy-header
-handling off, so the header never sets the client address unless the peer is
-listed in `TRUSTED_PROXIES`.
+List only the actual reverse proxy in `TRUSTED_PROXIES`. The bundled overlay
+assumes a Docker bridge in `172.16.0.0/12`. Narrow this to the proxy address
+where possible. Configure the proxy to overwrite client-supplied forwarding
+headers. Missing or invalid client addresses from a trusted proxy are denied.
+The TLS overlay keeps the LAN restriction. Use split DNS for LAN access via
+a domain and limit inbound HTTPS at the firewall.
 
 ### Maintenance CLI
 

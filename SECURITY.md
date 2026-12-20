@@ -34,14 +34,15 @@ intentional:
   credentials are rejected and only recorded as evidence.
 - A fresh install requires first-run admin setup, after which the dashboard and
   data exports are protected by a sign-in page and a server-side session cookie.
-  The only exception is `/ssh-blocklist.txt`, a public plain-text list of
-  blocking candidates that needs no sign-in; restrict it at the reverse proxy if
-  you do not want it public.
-  Databases from before that feature with no admin credentials remain
-  unauthenticated (they contain honeypot telemetry only) until an account is
-  created through their one-time setup link. If you expose the dashboard
-  publicly, put it behind a reverse proxy with TLS and access control as
-  described in the README.
+  Upgraded databases without an account also require setup by default.
+  The blocklist, status, metrics and health endpoints do not require a login.
+  The LAN filter covers all HTTP routes. Limit dashboard access to a trusted
+  management subnet and use TLS or a tunnel for sensitive traffic. NAT or a
+  misconfigured proxy can hide an external client behind a private address.
+  Run the decoy on a dedicated isolated host or VM, deny new outbound
+  connections and prevent access to other LAN services and cloud metadata.
+  SSH and the dashboard share a process and data volume. A process compromise
+  could expose both, even with authentication controls.
 - Recorded usernames and passwords are attacker guesses. Treat exports as
   sensitive data. Set `STORE_CREDENTIALS=0` to keep only usernames and
   connection metadata; credential details are then stored as `[redacted]`.
@@ -69,17 +70,11 @@ intentional:
 - `/healthz`, `/readyz`, `/status.json` and `/metrics` are unauthenticated and
   expose aggregate counts only, never event rows. Restrict them at the proxy if
   needed.
-- First-run setup is open without a token only to loopback, private and
-  link-local client addresses (resolved through `TRUSTED_PROXIES` when set), so
-  the first visitor from the internet cannot claim the account; set
-  `SETUP_TRUST_LOCAL_NETWORK=0` to require the token from every address. A
-  request that carries `X-Forwarded-For` from a peer outside `TRUSTED_PROXIES`
-  is treated as an unknown origin and never as local, so a reverse proxy that is
-  not listed cannot expose the setup form. The
-  token itself is written to `DATA_DIR/setup_token` with mode 0600, expires
-  after `SETUP_TOKEN_TTL_MINUTES`, and is never printed to logs or included in
-  redirects. It is issued whenever the install has no dashboard account,
-  including databases upgraded from before the setup feature.
+- All clients need the one-time setup token by default. Enter it into the
+  setup form over a secure connection. URLs can appear in browser history
+  and access logs. Keep tokenless enrollment and legacy public access disabled.
+  The token file at `DATA_DIR/setup_token` has mode 0600. The token expires
+  after `SETUP_TOKEN_TTL_MINUTES` and is removed on successful setup.
 - `maintenance.py blocklist` (the firewall path, driven by
   `deploy/blocklist-sync.sh`) and the public `/ssh-blocklist.txt` feed
   parse addresses with Python's `ipaddress` and emit only globally routable IPv4, so
