@@ -1374,6 +1374,7 @@ def blocklist_rows(
                 "manual": True,
             }
         else:
+            stats["manual"] = True
             merged[manual["ip"]] = stats
     for subnet in conn.execute("SELECT cidr, created_at FROM subnet_blocks"):
         merged[subnet["cidr"]] = {
