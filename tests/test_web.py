@@ -58,7 +58,7 @@ def test_each_section_has_its_own_page(client):
     root = client.get("/")
     assert root.status_code == 200
     for href in (
-        'href="/"', 'href="/activity"', 'href="/credentials"', 'href="/feed"', 'href="/settings"'
+        'href="/"', 'href="/sessions"', 'href="/system"', 'href="/activity"', 'href="/credentials"', 'href="/feed"', 'href="/settings"'
     ):
         assert href in root.text
     assert 'aria-current="page">Overview' in root.text
@@ -86,7 +86,7 @@ def test_each_section_has_its_own_page(client):
 
     feed = client.get("/feed")
     assert feed.status_code == 200
-    assert 'aria-current="page">SSH Blocklist Feed' in feed.text
+    assert 'aria-current="page">Blocklist' in feed.text
     assert 'id="feed-list"' in feed.text
     assert "203.0.113.9" in feed.text
     assert "Top Offenders" not in feed.text
@@ -210,7 +210,7 @@ def test_credentials_page_shows_credential_summary(client):
         db.record_event("password", "203.0.113.10", username="admin", detail="hunter2")
     db.record_event("pubkey", "203.0.113.11", username="git", detail="ssh-ed25519 AAAA")
 
-    html = client.get("/credentials").text
+    html = client.get("/credentials?tab=summary").text
 
     assert 'id="credential-summary"' in html
     assert "Most Tried" in html
@@ -222,7 +222,7 @@ def test_credentials_page_shows_credential_summary(client):
 
 
 def test_credentials_page_summary_empty_state(client):
-    html = client.get("/credentials").text
+    html = client.get("/credentials?tab=summary").text
 
     assert "No usernames recorded yet." in html
     assert "No passwords or keys recorded yet." in html

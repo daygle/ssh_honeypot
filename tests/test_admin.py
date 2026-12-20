@@ -315,7 +315,7 @@ class TestAdminAuthGate:
         assert "format-select" in authenticated.text
         assert password not in authenticated.text
 
-    @pytest.mark.parametrize("path", ["/", "/activity", "/credentials", "/feed", "/settings"])
+    @pytest.mark.parametrize("path", ["/", "/activity", "/sessions", "/credentials", "/feed", "/system", "/settings"])
     def test_section_pages_require_sign_in(self, admin_client, path):
         c, *_ = admin_client
         res = c.get(path, follow_redirects=False)
@@ -979,7 +979,7 @@ class TestAdminAuditTrail:
         c, user, pass_ = admin_client
         auth = _basic_auth(user, pass_)
         c.request("PUT", "/api/retention", headers=auth, json={"retention_days": 5})
-        html = c.get("/settings", headers=auth).text
+        html = c.get("/system", headers=auth).text
         for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
             assert label in html
         assert "recent admin actions" in html.lower()

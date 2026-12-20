@@ -156,6 +156,14 @@ def test_endpoint_rejects_negative_threshold():
         assert client.get("/ssh-blocklist.txt", params={"min_events": -1}).status_code == 422
 
 
+def test_manual_block_with_recent_activity_retains_manual_label():
+    assert db.add_manual_block("1.1.1.1")
+    db.record_event("connect", "1.1.1.1")
+    (row,) = db.blocklist_rows(min_events=5, window_hours=24)
+    assert row["events"] == 1
+    assert row["manual"] is True
+
+
 def test_manual_blocks_stay_in_both_blocklist_forms():
     db.record_event("connect", "8.8.8.8")
     assert db.add_manual_block("1.1.1.1") is True
@@ -168,6 +176,7 @@ def test_manual_blocks_stay_in_both_blocklist_forms():
     rows = db.blocklist_rows(min_events=5, window_hours=24)
     assert [row["ip"] for row in rows] == ["1.1.1.1"]
     assert rows[0]["events"] == 0
+    assert rows[0]["manual"] is True
 
     assert db.remove_manual_block("1.1.1.1") is True
     assert db.remove_manual_block("1.1.1.1") is False

@@ -61,7 +61,7 @@ def dashboard(tmp_path_factory):
         }
     )
     # No environment credentials: the account is created through the real
-    # first-run form below, so the drawer's password controls are the stored
+    # first-run form below, so the page's password controls are the stored
     # account variant every normal install sees.
     env.pop("WEB_ADMIN_USER", None)
     env.pop("WEB_ADMIN_PASS", None)
@@ -166,6 +166,12 @@ def _open_settings(page) -> None:
     page.wait_for_url(re.compile(r"/settings$"))
 
 
+def _open_system(page):
+    if not page.url.endswith("/system"):
+        page.locator('.topnav a[href="/system"]').click()
+        page.wait_for_url(re.compile(r"/system$"))
+
+
 def test_settings_initialize_without_js_errors(dashboard):
     from playwright.sync_api import sync_playwright
 
@@ -184,7 +190,8 @@ def test_settings_initialize_without_js_errors(dashboard):
             assert page.locator("form.signout button").is_visible()
             assert page.evaluate("location.pathname") == "/settings"
             # The read-only Server group reports the deployed configuration.
-            panel_text = page.locator("#settings-panel").inner_text()
+            _open_system(page)
+            panel_text = page.locator("#system-panel").inner_text()
             for label in ("Honeypot", "Database", "Runtime", "Trusted proxies", "Auto-purge"):
                 assert label in panel_text, f"{label} missing from the Server group"
 
@@ -194,6 +201,7 @@ def test_settings_initialize_without_js_errors(dashboard):
             )
             assert errors == []
 
+            _open_settings(page)
             # Signing out returns to the sign-in page and ends the session.
             page.click("form.signout button")
             page.wait_for_url(dashboard + "/login")
@@ -216,8 +224,10 @@ def test_top_nav_moves_between_section_pages(dashboard):
             _sign_in(page, dashboard)
             for href, heading in (
                 ("/activity", "Recent Activity"),
-                ("/credentials", "Credential Attempts"),
-                ("/feed", "SSH Blocklist Feed"),
+                ("/credentials", "Credentials"),
+                ("/feed", "Blocklist"),
+                ("/system", "System"),
+                ("/sessions", "Recent Attack Sessions"),
                 ("/settings", "Settings"),
                 ("/", "Top Offenders"),
             ):
@@ -242,7 +252,10 @@ def test_nav_links_stay_reachable_on_a_phone(dashboard):
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
-            for href in ("/", "/activity", "/credentials", "/feed", "/settings"):
+            assert page.locator(".topnav").is_hidden()
+            page.click(".menu-toggle")
+            assert page.locator(".menu-toggle").get_attribute("aria-expanded") == "true"
+            for href in ("/", "/activity", "/sessions", "/credentials", "/feed", "/system", "/settings"):
                 assert page.locator(f'.topnav a[href="{href}"]').is_visible()
             page.locator('.topnav a[href="/settings"]').click()
             page.wait_for_url(re.compile(r"/settings$"))
@@ -303,7 +316,7 @@ def test_credentials_timestamps_use_saved_display_preferences(dashboard):
             browser.close()
 
 
-def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
+def test_retention_window_saved_from_system_survives_a_reload(dashboard):
     from playwright.sync_api import sync_playwright
 
     new_days = 7
@@ -320,8 +333,8 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             # Waits use locators rather than wait_for_function: the dashboard's
             # nonce-only script-src makes Chromium reject Playwright's string
             # predicates as eval.
-            _open_settings(page)
-            assert page.locator("#settings-panel").is_visible()
+            _open_system(page)
+            assert page.locator("#system-panel").is_visible()
             days_input = page.locator("#retention-days-input")
             status = page.locator("#retention-status-msg")
             days_input.wait_for()
@@ -333,16 +346,9 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             page.wait_for_selector("#retention-status-msg.ok")
             assert f"{new_days} days" in status.inner_text()
 
-            page.goto(dashboard + "/", wait_until="load")
-            # The retention card is rendered from the server, so it proves the save
-            # reached app_settings rather than just updating the settings input.
-            hint = page.locator("#retention .hint")
-            hint.wait_for()
-            assert f"older than {new_days} day" in hint.inner_text().lower()
-
-            _open_settings(page)
+            page.reload(wait_until="load")
             assert page.locator("#retention-days-input").input_value() == str(new_days)
-            # The drawer's status line is loaded from /api/retention, so it also has
+            # The page's status line is loaded from /api/retention, so it also has
             # to show the persisted window, not the rendered default.
             page.wait_for_selector(
                 f"#retention-status-msg:has-text('Keeping events for {new_days} days')"
@@ -353,23 +359,20 @@ def test_retention_window_saved_from_drawer_survives_a_reload(dashboard):
             # than leaving the rest of the run on this test's value.
             try:
                 if original is not None and not page.is_closed():
-                    _open_settings(page)
+                    _open_system(page)
                     days = page.locator("#retention-days-input")
                     days.fill(original)
                     page.click("#retention-save")
                     page.wait_for_selector("#retention-status-msg.ok")
                     assert days.input_value() == original
-                    # Confirm the restore reached app_settings, not just the input.
-                    page.goto(dashboard + "/", wait_until="load")
-                    hint = page.locator("#retention .hint")
-                    hint.wait_for()
-                    assert f"older than {original} day" in hint.inner_text().lower()
+                    page.reload(wait_until="load")
+                    assert days.input_value() == original
             finally:
                 context.close()
                 browser.close()
 
 
-def test_password_min_length_saved_from_drawer_survives_a_reload(dashboard):
+def test_password_min_length_saved_from_settings_survives_a_reload(dashboard):
     from playwright.sync_api import sync_playwright
 
     original: str | None = None
@@ -434,7 +437,7 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             # Restoring the window turns retention back on, which also confirms.
             page.on("dialog", lambda dialog: dialog.accept())
             _sign_in(page, dashboard)
-            _open_settings(page)
+            _open_system(page)
             days = page.locator("#retention-days-input")
             days.wait_for()
             off = page.locator("#retention-off")
@@ -462,32 +465,26 @@ def test_retention_switches_off_and_controls_return_enabled(dashboard):
             # Both buttons come back usable once the request finishes.
             assert save.is_enabled() is True
             assert purge.is_enabled() is True
-            # The count link into the retention card stops advertising a window
-            # that no longer applies.
-            link = page.locator("#settings-retention-link")
-            assert link.count() == 1
-            assert link.is_hidden() is True
-
+            assert days.is_disabled()
             page.reload(wait_until="load")
-            _open_settings(page)
+            _open_system(page)
             days.wait_for()
             assert off.is_checked() is True
             assert days.is_disabled() is True
             assert "Retention is off" in status.inner_text()
-            assert page.locator("#settings-retention-link").is_hidden() is True
         finally:
             # Restore the window even if an assertion above failed.
             try:
                 if original is not None and not page.is_closed():
-                    _open_settings(page)
+                    _open_system(page)
                     page.locator("#retention-off").uncheck()
                     days = page.locator("#retention-days-input")
                     days.fill(original)
                     page.click("#retention-save")
                     page.wait_for_selector("#retention-status-msg.ok")
                     assert days.input_value() == original
-                    # Turning retention back on brings the count link back too.
-                    assert page.locator("#settings-retention-link").is_hidden() is False
+                    assert days.is_enabled()
+                    assert f"Keeping events for {original} days" in status.inner_text()
             finally:
                 context.close()
                 browser.close()
@@ -503,7 +500,7 @@ def test_purge_keeps_its_button_and_reenables_the_controls(dashboard):
             page = context.new_page()
             page.on("dialog", lambda dialog: dialog.accept())
             _sign_in(page, dashboard)
-            _open_settings(page)
+            _open_system(page)
             save = page.locator("#retention-save")
             purge = page.locator("#retention-purge")
             status = page.locator("#retention-status-msg")
@@ -543,7 +540,7 @@ def test_shorter_window_warns_before_saving(dashboard):
         try:
             page = context.new_page()
             _sign_in(page, dashboard)
-            _open_settings(page)
+            _open_system(page)
             days = page.locator("#retention-days-input")
             days.wait_for()
             original = days.input_value()
@@ -564,7 +561,7 @@ def test_shorter_window_warns_before_saving(dashboard):
 
             # Dismissing leaves the saved window alone.
             page.reload(wait_until="load")
-            _open_settings(page)
+            _open_system(page)
             days.wait_for()
             assert days.input_value() == original
 
@@ -578,7 +575,7 @@ def test_shorter_window_warns_before_saving(dashboard):
             # Lengthening the window again does not ask for confirmation.
             try:
                 if original is not None and not page.is_closed():
-                    _open_settings(page)
+                    _open_system(page)
                     page.locator("#retention-off").uncheck()
                     days = page.locator("#retention-days-input")
                     days.fill(original)
@@ -632,7 +629,7 @@ def test_sign_out_everywhere_ends_the_session(dashboard):
             browser.close()
 
 
-def test_password_can_be_changed_from_the_drawer(dashboard):
+def test_password_can_be_changed_from_settings(dashboard):
     from playwright.sync_api import sync_playwright
 
     new_password = "rotated-smoke-pass-67890"
@@ -999,6 +996,7 @@ def test_credential_summary_layout_on_desktop_and_phone(dashboard):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             _sign_in(page, dashboard, errors)
             page.goto(dashboard + "/credentials", wait_until="load")
+            page.click('.tabs a[href="/credentials?tab=summary"]')
             summary = page.locator("#credential-summary")
             assert summary.is_visible()
             assert "Most Tried" in summary.inner_text()
@@ -1007,6 +1005,7 @@ def test_credential_summary_layout_on_desktop_and_phone(dashboard):
             assert "sumuser / sumpw" in page.locator("#top-pairs").inner_text()
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
             # The phone sort controls are hidden when the headers are visible.
+            page.click('.tabs a[href="/credentials"]')
             assert page.locator("#credentials-sort").is_hidden()
             assert errors == []
             desktop.close()
@@ -1021,6 +1020,7 @@ def test_credential_summary_layout_on_desktop_and_phone(dashboard):
                 "a-very-long-password-that-must-truncate-on-a-phone-screen",
             )
             page.goto(dashboard + "/credentials", wait_until="load")
+            page.click('.tabs a[href="/credentials?tab=summary"]')
             summary = page.locator("#credential-summary")
             assert summary.is_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
@@ -1031,6 +1031,7 @@ def test_credential_summary_layout_on_desktop_and_phone(dashboard):
                 assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390
                 tops.append(box["y"])
             assert tops == sorted(tops) and len(set(tops)) == 3
+            page.click('.tabs a[href="/credentials"]')
             for selector in ("#credentials-sort", "#credentials-dir", "#credentials-per-page"):
                 assert page.locator(selector).is_visible()
             assert errors == []
@@ -1234,6 +1235,7 @@ def test_new_dashboard_controls_work_in_browser(dashboard):
 
             # Credential summary drill-down link filters the table.
             page.goto(dashboard + "/credentials", wait_until="load")
+            page.click('.tabs a[href="/credentials?tab=summary"]')
             page.locator('#top-usernames a.cred-drill:has-text("drilluser")').first.click()
             page.wait_for_url(re.compile(r"/credentials\?username=drilluser"))
             assert "drillpw" in page.locator("#credential-body").inner_text()
@@ -1279,6 +1281,7 @@ def test_new_dashboard_controls_work_in_browser(dashboard):
                 page.click("#ip-subnet-btn")
             assert "Blocked by subnet" in page.locator("#ip-block-status").inner_text()
             page.goto(dashboard + "/feed", wait_until="load")
+            page.click('.tabs a[href="/feed?tab=rules"]')
             assert "8.8.4.0/24" in page.locator("#subnet-block-list").inner_text()
             with page.expect_navigation(wait_until="load"):
                 page.locator('.subnet-remove[data-cidr="8.8.4.0/24"]').click()
@@ -1301,6 +1304,20 @@ def test_new_dashboard_controls_work_in_browser(dashboard):
             page.click("#honeypot-save")
             page.wait_for_selector("#honeypot-status.ok")
 
+            page.goto(dashboard + "/feed?tab=rules")
+            page.fill('#manual-add input', "8.8.4.81")
+            with page.expect_navigation():
+                page.click("#manual-add button")
+            with page.expect_navigation():
+                page.click('[data-unblock="8.8.4.81"]')
+            assert page.locator('[data-unblock="8.8.4.81"]').count() == 0
+            page.click('.tabs a[href="/feed?tab=configuration"]')
+            page.fill("#blocklist-min-events-input", "8")
+            page.click("#blocklist-save")
+            page.wait_for_selector("#blocklist-status.ok")
+            page.reload()
+            assert page.input_value("#blocklist-min-events-input") == "8"
+            _open_system(page)
             # Backup downloads a SQLite file; integrity and vacuum report status.
             with page.expect_download() as backup_download:
                 page.click("#backup-download")
@@ -1343,6 +1360,10 @@ def test_new_dashboard_controls_fit_on_a_phone(dashboard):
                 "/credentials",
                 "/feed",
                 "/ip/8.8.4.72",
+                "/sessions",
+                "/system",
+                "/feed?tab=rules",
+                "/feed?tab=configuration",
                 "/settings",
             ):
                 page.goto(dashboard + path, wait_until="load")
@@ -1362,11 +1383,10 @@ def test_new_dashboard_controls_fit_on_a_phone(dashboard):
             assert page.locator("#bulk-bar").is_hidden()
             assert select_all.inner_text().strip() == "Select all"
 
-            # Honeypot rows stack their labels above the controls on phones.
-            page.goto(dashboard + "/settings", wait_until="load")
+            page.goto(dashboard + "/feed?tab=configuration", wait_until="load")
             rows = page.evaluate(
                 """() => [...document.querySelectorAll(
-                    '.settings-group[aria-labelledby="settings-honeypot"] .settings-inline'
+                    '.settings-group[aria-labelledby="settings-blocklist"] .settings-inline'
                 )].map((row) => {
                     const label = row.querySelector('label').getBoundingClientRect();
                     const controls = row.querySelector('.settings-inline-controls').getBoundingClientRect();
@@ -1390,9 +1410,11 @@ def test_dashboard_card_spacing(dashboard):
             _sign_in(page, dashboard)
             for path, upper, lower in (
                 ("/", "#trends", ".grid-two"),
-                ("/activity", "#activity", "#sessions"),
-                ("/credentials", "#credential-summary", "#credentials"),
-                ("/feed", "#feed", "#feed-rules"),
+                ("/system", "#status", "#retention"),
+                ("/system", "#retention", "#maintenance"),
+                ("/system", "#maintenance", "#audit"),
+                ("/feed", "#blocklist-preview", "#feed"),
+                ("/feed?tab=rules", "#manual-blocks", "#feed-rules"),
             ):
                 page.goto(dashboard + path)
                 for width in (1280, 390):

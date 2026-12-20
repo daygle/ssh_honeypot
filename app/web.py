@@ -41,7 +41,7 @@ from . import report as incident_report
 
 log = logging.getLogger("daygle.web")
 
-# Process start, so the settings drawer can show how long this server has run.
+# Process start, so the System page can show how long this server has run.
 _STARTED_MONOTONIC = time.monotonic()
 
 templates = Environment(
@@ -102,10 +102,11 @@ def _uptime_label(started: float) -> str:
 
 
 def _server_summary() -> dict[str, Any]:
-    """Read-only facts about the running deployment for the settings drawer."""
+    """Read-only facts about the running deployment for the System page."""
     return {
         "honeypot_port": db.honeypot_settings()["port"],
-        "honeypot_enabled": config.HONEYPOT_ENABLED,
+        "listener": ("listening" if honeypot.listening() else "offline") if config.HONEYPOT_ENABLED else "disabled",
+        "db_size": round(db.database_size_bytes() / (1024 * 1024), 2),
         "db_path": str(config.DB_PATH),
         "python": platform.python_version(),
         "uptime": _uptime_label(_STARTED_MONOTONIC),
@@ -1168,6 +1169,13 @@ def _filter_links(
     return prev_url, next_url, export_url
 
 
+def _configured_blocks(settings: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = db.blocklist_rows(
+        min_events=settings["min_events"], window_hours=settings["window_hours"], limit=settings["max_ips"]
+    )
+    return blocklist_feed.select(rows)
+
+
 def _feed_ips(stats: dict[str, Any]) -> list[dict[str, Any]]:
     """Source-IP feed rows with allowlisted addresses removed."""
     return [row for row in stats["ips"] if not db.is_allowlisted(row["ip"])]
@@ -1190,13 +1198,16 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             )
         ip_address = str(address)
     nonce = secrets.token_urlsafe(16)
-    stats = db.get_summary()
     admin = admin_enabled()
-    days = db.retention_days()
+    tab = request.query_params.get("tab")
+    if page == "credentials":
+        tab = "summary" if tab == "summary" else "attempts"
+    elif page == "feed" and tab not in ("rules", "configuration"):
+        tab = "blocked"
+    show_feed = page == "feed" and tab == "blocked"
+    stats = db.get_summary() if page == "overview" or show_feed else {"generated_at": db.now_iso()}
     retention = {
-        "enabled": days > 0,
-        "days": days,
-        "older_than": db.count_events_older_than_days(days),
+        "days": db.retention_days() if page == "system" else 0,
         "admin_enabled": admin,
     }
     activity: list[dict[str, Any]] = []
@@ -1317,6 +1328,10 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
                 total > 0 or manually_blocked or subnet_blocked
             ),
         }
+    elif page == "sessions":
+        sessions = db.get_attack_sessions(limit=50)
+    elif page == "credentials" and tab == "summary":
+        cred_summary = db.get_credential_summary()
     elif page in ("activity", "credentials"):
         credentials_only = page == "credentials"
         sort, direction, per_page = _read_paging(request)
@@ -1403,7 +1418,6 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             cred_filters = values
             cred_errors = errors
             cred_filtered = bool(filters)
-            cred_summary = db.get_credential_summary()
             cred_sort = sort
             cred_dir = direction
             cred_per_page = per_page
@@ -1426,8 +1440,6 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
             activity_per_page = per_page
             activity_sort_hint = sort_hint
             activity_sort_links = sort_links
-            if not activity_filtered and not activity_errors:
-                sessions = db.get_attack_sessions()
             saved_filters = db.list_saved_filters()
             activity_live = (
                 not errors
@@ -1441,16 +1453,24 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
                 and direction == "desc"
                 and per_page == EVENTS_PER_PAGE
             )
-    if page == "feed":
+    blocked = []
+    manual_blocks = []
+    if show_feed:
+        blocked = _configured_blocks(hp_settings)
+    if page == "feed" and tab == "rules":
+        manual_blocks = db.list_manual_blocks()
         allowlist_entries = db.allowlist_entries()
         subnet_block_list = db.subnet_blocks()
-    feed_ips = _feed_ips(stats) if page == "feed" else stats["ips"]
+    feed_ips = _feed_ips(stats) if show_feed else []
     html = templates.get_template("dashboard.html").render(
         page=page,
         stats=stats,
         trends=trends,
         trend_days=trend_days,
         sessions=sessions,
+        tab=tab,
+        blocked=blocked,
+        manual_blocks=manual_blocks,
         saved_filters=saved_filters,
         allowlist_entries=allowlist_entries,
         subnet_blocks=subnet_block_list,
@@ -1501,8 +1521,8 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         retention=retention,
         admin_name=session_admin(request),
         session_ttl_hours=config.SESSION_TTL_HOURS,
-        server=_server_summary(),
-        recent_actions=db.recent_admin_actions(5) if admin else [],
+        server=_server_summary() if page == "system" else {},
+        recent_actions=db.recent_admin_actions(50) if admin and page == "system" else [],
         password_changeable=db.admin_credentials() is not None,
         password_min_length=db.password_min_length(),
     )
@@ -1512,6 +1532,16 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
 @app.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> Any:
     return dashboard_page(request, "overview")
+
+
+@app.get("/sessions", response_class=HTMLResponse)
+def sessions_page(request: Request) -> Any:
+    return dashboard_page(request, "sessions")
+
+
+@app.get("/system", response_class=HTMLResponse)
+def system_page(request: Request) -> Any:
+    return dashboard_page(request, "system")
 
 
 @app.get("/activity", response_class=HTMLResponse)
@@ -1567,6 +1597,19 @@ def ip_report(request: Request, ip_address: str) -> Any:
         body,
         media_type="text/markdown",
         headers={"Content-Disposition": f'attachment; filename="incident-{safe}.md"'},
+    )
+
+
+@app.get("/feed/export")
+def export_configured_blocks(request: Request) -> Response:
+    if setup_required():
+        return setup_response()
+    if page_requires_auth(request):
+        return login_redirect(request)
+    rows = _configured_blocks(db.honeypot_settings())
+    return PlainTextResponse(
+        blocklist_feed.render(rows, "plain"),
+        headers={"Content-Disposition": 'attachment; filename="filtered-blocklist.txt"'},
     )
 
 
@@ -1889,6 +1932,7 @@ def api_honeypot_settings(request: Request) -> Any:
     return {**db.honeypot_settings(), "enabled": config.HONEYPOT_ENABLED}
 
 
+@app.patch("/api/honeypot-settings")
 @app.put("/api/honeypot-settings")
 async def admin_update_honeypot_settings(request: Request) -> Any:
     denied = await asyncio.to_thread(_admin_guard, request)
@@ -1899,6 +1943,16 @@ async def admin_update_honeypot_settings(request: Request) -> Any:
         return error
     if data is None:
         return json_error(400, "json object required")
+    old = db.honeypot_settings()
+    group = "all"
+    if request.method == "PATCH":
+        if set(data) == {"port", "banner"}:
+            group = "listener"
+        elif set(data) == {"min_events", "window_hours", "max_ips"}:
+            group = "blocklist"
+        else:
+            return json_error(400, "provide either listener or blocklist settings")
+        data = {**old, **data}
     port_raw = data.get("port")
     banner_raw = data.get("banner")
     min_raw = data.get("min_events")
@@ -1906,7 +1960,7 @@ async def admin_update_honeypot_settings(request: Request) -> Any:
     max_raw = data.get("max_ips")
     if isinstance(port_raw, bool) or not isinstance(port_raw, int):
         return json_error(400, "port must be an integer")
-    if not 1 <= port_raw <= 65535:
+    if group != "blocklist" and not 1 <= port_raw <= 65535:
         return json_error(400, "port must be between 1 and 65535")
     if not isinstance(banner_raw, str):
         return json_error(400, "banner must be text")
@@ -1922,20 +1976,21 @@ async def admin_update_honeypot_settings(request: Request) -> Any:
             return json_error(400, f"{name} must be an integer")
         if not low <= raw <= high:
             return json_error(400, f"{name} must be between {low} and {high}")
-    old = db.honeypot_settings()
     saved = db.set_honeypot_settings(
+        group=group,
         port=port_raw,
         banner=banner,
         min_events=min_raw,
         window_hours=window_raw,
         max_ips=max_raw,
     )
-    if config.HONEYPOT_ENABLED:
+    if config.HONEYPOT_ENABLED and (old["port"], old["banner"]) != (saved["port"], saved["banner"]):
         try:
             await honeypot.restart()
         except Exception:
             log.exception("could not restart honeypot with saved settings")
             db.set_honeypot_settings(
+                group=group,
                 port=old["port"],
                 banner=old["banner"],
                 min_events=old["min_events"],

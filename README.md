@@ -127,7 +127,7 @@ host: without it there is no way back from a migration you regret.
 1. Move real sshd to 2222 and verify a login on the new port from a second terminal.
 2. On the Debian 13 host, run `docker compose up -d --build` as your normal user.
 3. Read the one-time token with `docker compose exec daygle-ssh-honeypot cat /data/setup_token`. Paste it into the form at `/setup`, then create your administrator account. Existing installations without an account also require this step. Old token URLs no longer work.
-4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or in the settings drawer when the nav is collapsed on a phone, to end the session. To read the IP list open `http://your-server:8080/ssh-blocklist.txt`; it needs no sign-in. A firewall can also consume the `blocklist` CLI (see [Blocklist enforcement](#blocklist-enforcement)).
+4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or under **Settings → Security**, to end the session. To read the IP list open `http://your-server:8080/ssh-blocklist.txt`; it needs no sign-in. A firewall can also consume the `blocklist` CLI (see [Blocklist enforcement](#blocklist-enforcement)).
 
 ## Development
 
@@ -172,7 +172,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `AUTH_FAILURE_WINDOW_SECONDS` | `300` | Throttle window for failed logins |
 | `AUTH_CACHE_SECONDS` | `60` | Cache lifetime for successful Basic-auth headers |
 | `SESSION_TTL_HOURS` | `12` | How long a dashboard sign-in lasts before the session expires |
-| `PASSWORD_MIN_LENGTH` | `12` | Default minimum dashboard admin password length at setup and on change (clamped to 8–128); the dashboard settings drawer can override it and saves the value in the database |
+| `PASSWORD_MIN_LENGTH` | `12` | Default minimum dashboard admin password length at setup and on change (clamped to 8–128); the Security section of Settings can override it and saves the value in the database |
 | `RETENTION_AUTO_PURGE` | `1` | Enforce the retention window and disk guard in the background (upgraded databases default to a 0-day window until configured) |
 | `RETENTION_CHECK_MINUTES` | `60` | Background retention interval |
 | `DB_MAX_MB` | `1024` | Delete oldest events above this database size (0 disables) |
@@ -202,13 +202,13 @@ session. API clients can keep using HTTP Basic auth with the same credentials.
 Individual events, all events for an IP, and the complete event history can
 then be deleted from the dashboard. The retention window — how many days to keep
 events before they become purge candidates — is configured in the dashboard
-settings drawer (**Settings** in the nav) and is persisted in the SQLite
+under **System → Data Retention** and is persisted in the SQLite
 database, so it survives restarts and applies to all admins. By default a fresh
 install keeps events for 30 days and enforces that window in the background
 every hour (`RETENTION_AUTO_PURGE=1`); tick **Keep every event** to disable age-based
 purging and keep every event. Databases upgraded from an earlier version start
 with automatic retention off (window 0) so an upgrade never deletes existing
-history; set a window in the dashboard settings to opt in. While a window is
+history; set a window on the System page to opt in. While a window is
 set, the disk guard also deletes the oldest events when the database exceeds
 `DB_MAX_MB` or free space falls below `MIN_FREE_MB`; with the window at 0 no
 automatic deletion runs at all. The dashboard's Purge now remains available for
@@ -219,29 +219,39 @@ stored timestamps and CSV exports remain UTC.
 
 Captured usernames and banners are capped at 512 characters, and CSV exports prefix cells that would be evaluated as spreadsheet formulas with `'`.
 
-### Dashboard settings
+### Dashboard navigation
 
-**Settings** in the top navigation opens the settings drawer; on screens under
-720px the nav links are hidden, and **Settings**, which stays in the nav, is
-the entry point.
-`/#settings` opens the drawer directly, so it can be bookmarked or linked, and
-closing it drops the hash again. While it is open the page behind it is marked
-`inert`, so keyboard and screen-reader focus stay inside the drawer.
+On smaller screens, open **Menu** to switch pages. Each page and tab has
+a bookmarkable URL. IP links open the source timeline and incident report.
 
-![Settings drawer](docs/settings-drawer.png)
+| Page | What to find there |
+| --- | --- |
+| Overview (`/`) | Connection counts, attack trends, top offenders and hourly probe volume |
+| Activity (`/activity`) | Live events, filters, CSV export and bulk actions |
+| Sessions (`/sessions`) | Up to 50 recent bursts grouped by source IP, with duration, samples and links to investigate. A gap over 10 minutes separates bursts within the latest 3,000 events. |
+| Credentials (`/credentials`) | **Attempts** opens the searchable table. **Summary** shows the top guesses and links to matching attempts. |
+| Blocklist (`/feed`) | **Blocked IPs** previews the configured list and retains the observed source feed. **Rules** manages manual blocks, allowlists and subnets. **Configuration** changes thresholds without restarting SSH. |
+| System (`/system`) | Listener and database status, retention, backups, integrity checks, vacuum and audit history |
+| Settings (`/settings`) | Appearance, SSH port and banner, password policy and session controls |
+
+**Export filtered list** downloads the current configured firewall candidates
+from `/feed/export`. Your firewall must import the list to enforce it.
+The raw `/ssh-blocklist.txt` endpoint retains its existing behavior.
+
+### System and account controls
 
 - **Appearance** - date/time format, time zone and relative-time style. These are
   stored in this browser's local storage, so every device keeps its own.
-- **Data** - the retention window. Type a number of days, or tick **Keep every
+- **Data Retention** - the retention window. Type a number of days, or tick **Keep every
   event** to store the 0 that turns age-based purging off. Saving a *shorter*
   window asks for confirmation and reports how many events would become purge
   candidates, because the background check - not the save - does the deletion.
   **Purge now** deletes immediately and reports how many rows went.
-- **Server** - read-only facts about the deployment: honeypot port, database
+- **System Status** - read-only facts about the deployment: honeypot port, database
   path, Python version and uptime, whether first-run setup trusts the local
   network, whether a setup token is on disk, how many `TRUSTED_PROXIES` are
-  configured, whether auto-purge runs, and the newest admin actions.
-- **Session** - who is signed in, **Change password**, **Sign out everywhere**
+  configured and whether auto-purge runs.
+- **Security** - who is signed in, **Change password**, **Sign out everywhere**
   and **Sign out**. Changing the password asks for the current one, stores a new
   salted PBKDF2 hash and revokes every session, so a copied cookie stops working
   as soon as the password rotates. Installs that use `WEB_ADMIN_USER` and
@@ -259,7 +269,7 @@ username and a short detail. Deletions nobody clicked on are recorded too: the
 hourly retention sweep writes `retention_purged` with the actor `retention`, and
 `maintenance.py purge`, `prune` and `restore` write theirs with the actor
 `cli:<user>` - so a cron job that empties the feed shows up in the same list as
-a change made from the drawer. The newest five are listed in the Server group,
+a change made from the dashboard. The newest 50 appear in **System → Audit Log**,
 so events that disappear during a retention window can be attributed
 afterwards.
 The table keeps its newest 500 rows: the cap is applied on every write (and
@@ -397,8 +407,8 @@ migration 3 already removes those rows (after the usual pre-migration backup);
 run `cleanup` if a restored backup or an old database brought them back.
 
 `purge`, `prune`, `cleanup` and `restore` append their own row to `admin_actions` (actor
-`cli:<user>`), so a deletion made by cron is listed in the dashboard's Server
-group like one made from the drawer. `backup` does not - it destroys nothing.
+`cli:<user>`), so a deletion made by cron is listed in the System audit
+log alongside dashboard deletions. `backup` does not - it destroys nothing.
 
 In Docker, prefix the commands with `docker compose exec daygle-ssh-honeypot`.
 Backups use SQLite's online backup API and are safe while the app runs.
