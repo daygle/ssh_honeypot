@@ -352,8 +352,8 @@ Caddy obtains a certificate automatically for a public domain and sets HSTS and
 the other security headers. The overlay sets `TRUSTED_PROXIES=172.16.0.0/12` so
 auth throttling and request logs see the real client address from
 `X-Forwarded-For`; adjust it if your Docker network uses a different range. The
-base compose file still publishes `8080`, so firewall it or remove that mapping
-when using the proxy.
+TLS overlay requires Docker Compose 2.24.4 or newer. It keeps SSH on port 22
+and removes the direct host mapping for dashboard port 8080.
 
 **Always list your proxy in `TRUSTED_PROXIES`.** First-run setup trusts loopback
 and private-network clients so a new install needs no token, and it decides that

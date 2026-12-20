@@ -12,7 +12,8 @@ RUN pip install -r requirements.txt
 COPY app ./app
 
 # Unprivileged runtime user; all state lives in the /data volume.
-RUN useradd --system --create-home --uid 10001 daygle \
+RUN chmod -R a=rX /srv/daygle/app && \
+    useradd --system --create-home --uid 10001 daygle \
     && mkdir -p /data \
     && chown daygle:daygle /data
 

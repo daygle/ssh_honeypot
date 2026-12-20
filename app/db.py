@@ -653,19 +653,25 @@ def complete_admin_setup(
 
 # Dashboard sessions --------------------------------------------------------
 
-def create_admin_session(token_hash: str, username: str, ttl_hours: int) -> None:
+def create_admin_session(
+    token_hash: str, username: str, ttl_hours: int, *, expected_salt: str | None = None
+) -> bool:
     """Record a signed-in session; only the hash of the cookie value is stored."""
     # Sign-in is the natural moment to drop sessions nobody can use any more,
     # so the table cannot grow for the lifetime of the deployment.
-    purge_expired_admin_sessions()
     now = datetime.now(UTC)
     expires = now + timedelta(hours=ttl_hours)
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if expected_salt is not None and not _salt_matches(conn, expected_salt):
+            return False
+        conn.execute("DELETE FROM admin_sessions WHERE expires <= ?", (_fmt(now),))
         conn.execute(
             "INSERT OR REPLACE INTO admin_sessions (token_hash, username, created, expires)"
             " VALUES (?, ?, ?, ?)",
             (token_hash, username, _fmt(now), _fmt(expires)),
         )
+    return True
 
 
 def admin_session_username(token_hash: str) -> str | None:
@@ -695,16 +701,22 @@ def delete_all_admin_sessions() -> int:
         return conn.execute("DELETE FROM admin_sessions").rowcount
 
 
-def update_admin_password(salt: str, password_hash: str) -> bool:
-    """Replace the stored account's password hash; False when none is stored."""
-    if admin_credentials() is None:
-        return False
+def _salt_matches(conn: sqlite3.Connection, expected: str) -> bool:
+    row = conn.execute("SELECT value FROM app_settings WHERE key = 'admin_salt'").fetchone()
+    return row is not None and row[0] == expected
+
+
+def update_admin_password(salt: str, password_hash: str, *, expected_salt: str) -> int | None:
+    """Rotate credentials and revoke sessions atomically unless another update won."""
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not _salt_matches(conn, expected_salt):
+            return None
         conn.executemany(
             "UPDATE app_settings SET value = ? WHERE key = ?",
             [(salt, "admin_salt"), (password_hash, "admin_password_hash")],
         )
-    return True
+        return conn.execute("DELETE FROM admin_sessions").rowcount
 
 
 def _drop_old_admin_actions(conn: sqlite3.Connection, keep: int) -> int:
@@ -872,11 +884,6 @@ def _hourly(conn: sqlite3.Connection, hours: int) -> list[dict[str, Any]]:
     return out
 
 
-def get_hourly_connections(hours: int = 24) -> list[dict[str, Any]]:
-    """Connection counts bucketed by hour, gaps filled with zero."""
-    return _hourly(_connect(), hours)
-
-
 def get_summary(
     recent_limit: int = 25,
     top_limit: int = 8,
@@ -926,29 +933,6 @@ def get_summary(
         "ips_truncated": bool(limit and len(ips) < counts["unique_ips"]),
         "ips_limit": limit,
     }
-
-
-def get_credential_rows(limit: int = 100, offset: int = 0) -> list[dict[str, Any]]:
-    """Password and public-key attempts, newest first, with username and secret."""
-    rows = _connect().execute(
-        """
-        SELECT id, ts, ip, ip_port, event, username, detail, client_version
-        FROM events
-        WHERE event IN ('password', 'pubkey')
-        ORDER BY id DESC
-        LIMIT ? OFFSET ?
-        """,
-        (max(1, limit), max(0, offset)),
-    )
-    return [dict(row) for row in rows]
-
-
-def count_credential_attempts() -> int:
-    """Total number of password and public-key attempts on record."""
-    row = _connect().execute(
-        "SELECT COUNT(*) AS c FROM events WHERE event IN ('password', 'pubkey')"
-    ).fetchone()
-    return int(row["c"]) if row else 0
 
 
 def get_credential_summary(limit: int = 5) -> dict[str, list[dict[str, Any]]]:
@@ -1192,11 +1176,6 @@ def blocklist_text() -> str:
     return "".join(
         f"{ip}\n" for ip, _seen in ordered if not _covered_by_allowlist(ip, allow)
     )
-
-
-def manual_block_ips() -> set[str]:
-    """Addresses an operator added to the blocklist by hand."""
-    return {row["ip"] for row in _connect().execute("SELECT ip FROM manual_blocks")}
 
 
 def is_manual_block(ip: str) -> bool:
@@ -1985,15 +1964,6 @@ def _app_setting(key: str) -> str | None:
         "SELECT value FROM app_settings WHERE key = ?", (key,)
     ).fetchone()
     return row["value"] if row and row["value"] else None
-
-
-def _set_app_setting(key: str, value: str) -> None:
-    with _connect() as conn:
-        conn.execute(
-            "INSERT INTO app_settings (key, value) VALUES (?, ?)"
-            " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
 
 
 def _clamped_int_setting(key: str, default: int, low: int, high: int) -> int:

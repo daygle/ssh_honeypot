@@ -908,6 +908,7 @@ class TestPasswordChange:
             follow_redirects=False,
         ).status_code == 303
         assert db.recent_admin_actions(1)[0]["action"] == "password_changed"
+        assert db.recent_admin_actions(1)[0]["actor"] == "owner"
 
     def test_rejects_a_short_new_password(self, stored_admin_client):
         c = stored_admin_client
@@ -1041,3 +1042,39 @@ def test_block_api_rejects_private_and_non_ipv4(admin_client):
         res = c.post(f"/api/blocklist/{bad}", headers=headers)
         assert res.status_code == 400
         assert "only public IPv4 addresses" in res.json()["detail"]
+
+
+def test_rotation_invalidates_cached_basic_and_pending_logins(stored_admin_client):
+    c = stored_admin_client
+    old = db.admin_credentials()
+    c.cookies.clear()
+    auth = ("owner", "stored-password-123")
+    assert c.get("/api/stats", auth=auth).status_code == 200
+    response = c.post(
+        "/api/admin/password", auth=auth,
+        json={"current_password": auth[1], "new_password": "new-password-123"},
+    )
+    assert response.status_code == 200
+    assert c.get("/api/stats", auth=auth).status_code == 401
+    assert not db.create_admin_session("late", "owner", 1, expected_salt=old["salt"])
+    assert db.update_admin_password("stale", "stale", expected_salt=old["salt"]) is None
+    assert c.get("/api/stats", auth=("owner", "new-password-123")).status_code == 200
+
+
+def test_basic_auth_cross_site_write_refused(admin_client):
+    c, user, password = admin_client
+    response = c.delete("/api/events/all", auth=(user, password), headers={"Sec-Fetch-Site": "cross-site"})
+    assert response.status_code == 401
+
+
+def test_invalid_json_and_numeric_limits(admin_client):
+    c, user, password = admin_client
+    c.auth = user, password
+    for raw in (1.5, 2**63, True):
+        assert c.post("/api/events/bulk-delete", json={"ids": [raw]}).status_code == 400
+    for raw in (True, 1.5):
+        assert c.put("/api/retention", json={"retention_days": raw}).status_code == 400
+    headers = {"Content-Type": "application/json"}
+    for body in (b"[" * 1500, b'{"x":1e999}', br'{"x":"\ud800"}'):
+        assert c.put("/api/retention", content=body, headers=headers).status_code == 400
+    assert c.put("/api/retention", content=b" " * 4097, headers=headers).status_code == 413

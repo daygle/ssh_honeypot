@@ -548,16 +548,18 @@ def test_shorter_window_warns_before_saving(dashboard):
             original = days.input_value()
             status = page.locator("#retention-status-msg")
 
+            days.fill("5.5")
+            page.click("#retention-save")
+            page.wait_for_selector("#retention-status-msg.err")
+            assert "whole number" in status.inner_text()
+
+            # Resolve the modal during the click so Chromium can finish the action.
             days.fill("5")
+            page.once("dialog", lambda dialog: dialog.dismiss())
             with page.expect_event("dialog") as info:
                 page.click("#retention-save")
-            warning = info.value
-            try:
-                assert f"from {original} days to 5 days" in warning.message
-                # The smoke database is empty, so the warning reports no candidates.
-                assert "purge" in warning.message
-            finally:
-                warning.dismiss()
+            assert f"from {original} days to 5 days" in info.value.message
+            assert "purge" in info.value.message
 
             # Dismissing leaves the saved window alone.
             page.reload(wait_until="load")
@@ -567,9 +569,8 @@ def test_shorter_window_warns_before_saving(dashboard):
 
             # Accepting applies the shorter window.
             days.fill("5")
-            with page.expect_event("dialog") as info:
-                page.click("#retention-save")
-            info.value.accept()
+            page.once("dialog", lambda dialog: dialog.accept())
+            page.click("#retention-save")
             page.wait_for_selector("#retention-status-msg.ok")
             assert "5 days" in status.inner_text()
         finally:
