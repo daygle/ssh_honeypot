@@ -10,8 +10,10 @@ import os
 import re
 import sqlite3
 import stat
+import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -209,6 +211,40 @@ def test_failed_listener_change_is_not_saved(client, monkeypatch):
     # Nothing stored, so the environment defaults still apply.
     assert db._app_setting("honeypot_port") is None
     assert db._app_setting("honeypot_banner") is None
+
+
+def test_overlapping_listener_changes_leave_the_saved_port_listening(client, monkeypatch):
+    listening = []
+    first_saving, second_saved = threading.Event(), threading.Event()
+    save = db.set_honeypot_settings
+
+    async def restart(settings=None):
+        listening.append(settings["port"])
+
+    def slow_first_save(**values):
+        if values["port"] == 2201:
+            first_saving.set()
+            # Times out when the second request correctly waits for this one.
+            second_saved.wait(1)
+        saved = save(**values)
+        if values["port"] == 2202:
+            second_saved.set()
+        return saved
+
+    def change(port):
+        return client.patch("/api/honeypot-settings", json={"port": port, "banner": "Example"})
+
+    monkeypatch.setattr(config, "HONEYPOT_ENABLED", True)
+    monkeypatch.setattr(honeypot, "restart", restart)
+    monkeypatch.setattr(db, "set_honeypot_settings", slow_first_save)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(change, 2201)
+        assert first_saving.wait(5)
+        second = pool.submit(change, 2202)
+        assert [first.result().status_code, second.result().status_code] == [200, 200]
+
+    assert listening == [2201, 2202]
+    assert db.honeypot_settings()["port"] == 2202
 
 
 # Input handling --------------------------------------------------------------

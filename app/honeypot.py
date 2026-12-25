@@ -29,8 +29,6 @@ _conn_lock = threading.Lock()
 _active_connections = 0
 _active_per_ip: dict[str, int] = {}
 _acceptor: Any = None
-# Overlapping settings saves must not both try to bind the port.
-_restart_lock = asyncio.Lock()
 # How long to wait for open connections once the socket is closed.
 _CLOSE_TIMEOUT_SECONDS = 1.0
 
@@ -287,10 +285,12 @@ async def _close(acceptor: Any) -> None:
 
 
 async def restart(settings: dict[str, Any] | None = None) -> Any:
-    """Rebind the listener with ``settings``, or with the saved ones."""
-    async with _restart_lock:
-        await stop()
-        return await start(settings)
+    """Rebind the listener with ``settings``, or with the saved ones.
+
+    Overlapping calls would both try to bind the port, so callers serialize them.
+    """
+    await stop()
+    return await start(settings)
 
 
 async def stop() -> None:
