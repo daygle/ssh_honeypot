@@ -5,8 +5,8 @@ host, and it cannot run for real in CI (no nftables, no compose stack). Here a
 stub `docker` supplies the feed and a stub `nft` records what the script does,
 so the assertions cover the script's own behaviour: the thresholds it forwards,
 whether it creates or reuses the table and set, the single transaction it pipes
-into `nft -f -`, and its refusal to hand anything but a plain IPv4 address to
-the firewall parser.
+into `nft -f -`, and its refusal to hand anything but an IPv4 address or
+subnet to the firewall parser.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ if [ "$1" = "-f" ]; then
 fi
 case "$1 $2" in
   "list table") exit "${NFT_TABLE_STATUS:-0}" ;;
-  "list set") exit "${NFT_SET_STATUS:-0}" ;;
+  "list set") printf '%s\n' "$NFT_SET_FLAGS"; exit "${NFT_SET_STATUS:-0}" ;;
 esac
 exit 0
 """
@@ -64,6 +64,7 @@ def _run(
     *,
     table_exists: bool = True,
     set_exists: bool = True,
+    set_flags: str = "flags interval auto-merge",
     feed_status: int = 0,
     env: dict[str, str] | None = None,
 ) -> SyncRun:
@@ -88,6 +89,7 @@ def _run(
         "NFT_STDIN": str(transaction),
         "NFT_TABLE_STATUS": "0" if table_exists else "1",
         "NFT_SET_STATUS": "0" if set_exists else "1",
+        "NFT_SET_FLAGS": set_flags,
         "DOCKER_LOG": str(docker_log),
         "DOCKER_OUTPUT": str(feed),
         "DOCKER_STATUS": str(feed_status),
@@ -117,7 +119,10 @@ def test_creates_missing_table_and_set_before_filling_them(tmp_path):
 
     assert run.code == 0, run.stderr
     assert "add table inet filter" in run.nft_calls
-    assert "add set inet filter daygle_blocklist { type ipv4_addr; }" in run.nft_calls
+    assert (
+        "add set inet filter daygle_blocklist { type ipv4_addr; flags interval; auto-merge; }"
+        in run.nft_calls
+    )
     assert run.transaction == [
         "flush set inet filter daygle_blocklist",
         "add element inet filter daygle_blocklist { 8.8.8.8 }",
@@ -139,6 +144,29 @@ def test_refuses_entries_that_are_not_plain_ipv4(tmp_path):
 
     assert run.code == 0, run.stderr
     assert run.stderr.count("refusing unexpected entry") == 2
+    assert run.transaction == [
+        "flush set inet filter daygle_blocklist",
+        "add element inet filter daygle_blocklist { 8.8.8.8 }",
+    ]
+
+
+def test_subnet_blocks_reach_the_set(tmp_path):
+    run = _run(tmp_path, ["8.8.4.0/24", "8.8.8.8"])
+
+    assert run.code == 0, run.stderr
+    assert run.transaction == [
+        "flush set inet filter daygle_blocklist",
+        "add element inet filter daygle_blocklist { 8.8.4.0/24 }",
+        "add element inet filter daygle_blocklist { 8.8.8.8 }",
+    ]
+
+
+def test_subnets_are_reported_and_skipped_when_the_set_cannot_hold_them(tmp_path):
+    # One subnet would make nft reject the transaction, single addresses included.
+    run = _run(tmp_path, ["8.8.4.0/24", "8.8.8.8"], set_flags="type ipv4_addr")
+
+    assert run.code == 0, run.stderr
+    assert "skipping subnet 8.8.4.0/24" in run.stderr
     assert run.transaction == [
         "flush set inet filter daygle_blocklist",
         "add element inet filter daygle_blocklist { 8.8.8.8 }",

@@ -17,6 +17,30 @@ from typing import Any
 # is dropped before rendering.
 Row = dict[str, Any]
 
+# Ranges operators use on their own networks. `is_global` is False for these, but
+# True for a wider network around them (192.0.0.0/8 contains 192.168.0.0/16), so
+# networks are also checked for overlap.
+_LOCAL_NETWORKS = tuple(
+    ipaddress.IPv4Network(cidr)
+    for cidr in (
+        "10.0.0.0/8",
+        "100.64.0.0/10",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+    )
+)
+
+
+def is_public_network(network: ipaddress.IPv4Network | ipaddress.IPv6Network) -> bool:
+    """True for an IPv4 network that is public and contains no local range."""
+    return (
+        isinstance(network, ipaddress.IPv4Network)
+        and network.is_global
+        and not any(network.overlaps(local) for local in _LOCAL_NETWORKS)
+    )
+
 
 def select(rows: list[Row], include_reserved: bool = False) -> list[Row]:
     """Keep valid IPv4 address or CIDR rows, dropping non-global ones unless asked."""
@@ -30,7 +54,7 @@ def select(rows: list[Row], include_reserved: bool = False) -> list[Row]:
                 network = ipaddress.ip_network(raw, strict=False)
                 if network.version != 4:
                     continue
-                if not include_reserved and not network.is_global:
+                if not include_reserved and not is_public_network(network):
                     continue
                 normalized = str(network)
             else:

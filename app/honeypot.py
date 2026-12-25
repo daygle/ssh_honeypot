@@ -9,6 +9,8 @@ exchange completes.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import ipaddress
 import logging
 import os
@@ -27,6 +29,10 @@ _conn_lock = threading.Lock()
 _active_connections = 0
 _active_per_ip: dict[str, int] = {}
 _acceptor: Any = None
+# Overlapping settings saves must not both try to bind the port.
+_restart_lock = asyncio.Lock()
+# How long to wait for open connections once the socket is closed.
+_CLOSE_TIMEOUT_SECONDS = 1.0
 
 
 def _normalize_ip(raw: str) -> str:
@@ -236,13 +242,18 @@ def _load_or_create_host_key() -> Any:
     return asyncssh.read_private_key(str(path))
 
 
-async def start() -> Any:
-    """Start the decoy SSH listener; returns the acceptor."""
+async def start(settings: dict[str, Any] | None = None) -> Any:
+    """Start the decoy SSH listener; returns the acceptor.
+
+    ``settings`` overrides the saved port and banner, so a change can be tried
+    before it is stored.
+    """
     global _acceptor
     if not config.HONEYPOT_ENABLED:
         log.info("honeypot disabled via HONEYPOT_ENABLED")
         return None
-    settings = db.honeypot_settings()
+    if settings is None:
+        settings = db.honeypot_settings()
     acceptor = await asyncssh.listen(
         config.HONEYPOT_HOST,
         settings["port"],
@@ -264,24 +275,27 @@ async def start() -> Any:
     return acceptor
 
 
-async def restart() -> Any:
-    """Rebind the listener so saved port and banner settings take effect."""
-    global _acceptor
-    old = _acceptor
-    _acceptor = None
-    if old is not None:
-        old.close()
-        await old.wait_closed()
-    return await start()
+async def _close(acceptor: Any) -> None:
+    """Close the listening socket without waiting out connected clients.
 
-
-async def stop(acceptor: Any = None) -> None:
-    """Stop the listener. With no argument, stop the current acceptor."""
-    global _acceptor
-    if acceptor is None:
-        acceptor = _acceptor
-    _acceptor = None
-    if acceptor is None:
-        return
+    From Python 3.12, ``wait_closed()`` also waits for open connections, so one
+    idle scanner could hold up a restart or shutdown until its login timeout.
+    """
     acceptor.close()
-    await acceptor.wait_closed()
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(acceptor.wait_closed(), _CLOSE_TIMEOUT_SECONDS)
+
+
+async def restart(settings: dict[str, Any] | None = None) -> Any:
+    """Rebind the listener with ``settings``, or with the saved ones."""
+    async with _restart_lock:
+        await stop()
+        return await start(settings)
+
+
+async def stop() -> None:
+    """Stop the current listener, if there is one."""
+    global _acceptor
+    acceptor, _acceptor = _acceptor, None
+    if acceptor is not None:
+        await _close(acceptor)

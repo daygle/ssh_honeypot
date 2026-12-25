@@ -6,11 +6,14 @@ import os
 from pathlib import Path
 
 
-def _flag(name: str, default: bool) -> bool:
+def _flag(name: str, default: bool, *, blank: bool = False) -> bool:
+    """Read an on/off variable; ``blank`` is the meaning of an empty value."""
     raw = os.environ.get(name)
     if raw is None:
         return default
-    return raw.strip().lower() not in {"0", "false", "no", "off", ""}
+    if not raw.strip():
+        return blank
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
 def _int(name: str, default: int) -> int:
@@ -43,7 +46,8 @@ HONEYPOT_BANNER = os.environ.get("HONEYPOT_BANNER", "OpenSSH_8.9p1 Ubuntu-3ubunt
 # Dashboard -----------------------------------------------------------------
 
 WEB_HOST = os.environ.get("WEB_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - LAN access
-WEB_LAN_ONLY = _flag("WEB_LAN_ONLY", True)
+# An empty value (`WEB_LAN_ONLY=` in .env) must not switch the filter off.
+WEB_LAN_ONLY = _flag("WEB_LAN_ONLY", True, blank=True)
 # Some hosting platforms inject PORT; standalone runs use WEB_PORT.
 WEB_PORT = _int("WEB_PORT", _int("PORT", 8080))
 
@@ -132,8 +136,8 @@ TRUSTED_PROXIES = tuple(
 )
 
 
-# Dashboard display preferences ------------------------------------------------
-# Jinja date/time format used for event timestamps, feed timestamps and the
+# Dashboard display preferences ----------------------------------------------
+# strftime date/time format used for event timestamps, feed timestamps and the
 # generated-at footer line. Defaults to the existing UTC space-separated form.
 DATE_FORMAT = os.environ.get("DATE_FORMAT", "%Y-%m-%d %H:%M:%S %Z")
 # Relative-time style used for "last seen" / hero hints. One of:

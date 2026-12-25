@@ -111,7 +111,7 @@ def test_bulk_delete_bulk_block_and_subnet_block(admin_client):
         "/api/events/bulk-delete", json={"ids": [drop1, drop2]}, headers=_basic()
     )
     assert removed.status_code == 200 and removed.json()["deleted"] == 2
-    assert db.count_events() == 1 and keep
+    assert db.get_status_counts()["events_total"] == 1 and keep
 
     blocked = admin_client.post(
         "/api/blocklist-bulk",

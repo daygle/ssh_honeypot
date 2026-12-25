@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import platform
+import re
 import secrets
 import tempfile
 import threading
@@ -20,10 +21,10 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
-from fastapi import FastAPI, Query, Request, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.responses import (
     FileResponse,
     HTMLResponse,
@@ -387,7 +388,7 @@ def _is_local_path(raw: str | None) -> bool:
     A path that starts with `//` (or contains a backslash, which some browsers
     treat as a slash) is protocol-relative and leaves the site; control
     characters can split the header. Anything else is treated as a local path;
-    the parsed form is checked separately with `urlsplit`.
+    the parsed form is checked separately with `urlparse`.
     """
     if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
         return False
@@ -485,25 +486,31 @@ async def _limited_body(request: Request, limit: int) -> bytearray | None:
     return body
 
 
-async def _read_json_object(
-    request: Request, max_bytes: int = 65536
-) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-    """Parse a small JSON request body; returns (data, error response)."""
+class RequestRejected(Exception):
+    """Ends a request from inside a dependency with a ready-made response."""
+
+    def __init__(self, response: Response) -> None:
+        super().__init__(response.status_code)
+        self.response = response
+
+
+async def _read_json_object(request: Request, max_bytes: int) -> dict[str, Any]:
+    """Parse a small JSON request body, or raise RequestRejected."""
     content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
-        return None, json_error(415, "content-type must be application/json")
+        raise RequestRejected(json_error(415, "content-type must be application/json"))
     body = await _limited_body(request, max_bytes)
     if body is None:
-        return None, json_error(413, "request body is too large")
+        raise RequestRejected(json_error(413, "request body is too large"))
     try:
         data = json.loads(body.decode("utf-8"))
         # Escaped unpaired surrogates cannot be stored in SQLite or hashed as UTF-8.
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode()
     except (ValueError, RecursionError):
-        return None, json_error(400, "invalid json")
+        raise RequestRejected(json_error(400, "invalid json")) from None
     if not isinstance(data, dict):
-        return None, json_error(400, "json object required")
-    return data, None
+        raise RequestRejected(json_error(400, "json object required"))
+    return data
 
 
 def _admin_guard(request: Request) -> JSONResponse | None:
@@ -513,6 +520,27 @@ def _admin_guard(request: Request) -> JSONResponse | None:
     if not admin_auth(request):
         return json_error(401, "admin auth required")
     return None
+
+
+def _admin_json(max_bytes: int) -> Callable[[Request], Awaitable[dict[str, Any]]]:
+    """Dependency that authenticates an admin, then reads the JSON body.
+
+    Reading the body needs the event loop, which the decoy SSH service shares.
+    Doing it here lets the endpoints be plain functions: FastAPI runs those in a
+    worker thread, so a write waiting for the SQLite lock cannot stall SSH.
+    """
+
+    async def read(request: Request) -> dict[str, Any]:
+        denied = await asyncio.to_thread(_admin_guard, request)
+        if denied:
+            raise RequestRejected(denied)
+        return await _read_json_object(request, max_bytes)
+
+    return read
+
+
+AdminJson = Annotated[dict[str, Any], Depends(_admin_json(65536))]
+SmallAdminJson = Annotated[dict[str, Any], Depends(_admin_json(4096))]
 
 
 def dashboard_requires_auth(request: Request) -> bool:
@@ -584,6 +612,36 @@ FORM_CSP = (
 )
 
 
+def _enforce_disk_guard() -> int:
+    """Delete the oldest events until the size and free-space limits hold.
+
+    Deleting rows does not shrink the file; it frees pages that SQLite reuses
+    for new events. So the limits are compared with the data in the file and
+    with free disk plus reusable pages. Comparing the file size instead would
+    never be satisfied and would delete every event.
+    """
+    max_bytes = config.DB_MAX_MB * 1024 * 1024
+    min_free = config.MIN_FREE_MB * 1024 * 1024
+    removed = 0
+    while removed < 100_000:
+        used, reusable = db.page_usage_bytes()
+        available = db.disk_free_bytes() + reusable
+        too_big = bool(max_bytes and used > max_bytes)
+        too_little_free = bool(min_free and available < min_free)
+        if too_little_free and available + used < min_free:
+            # Something else filled the disk: no deletion here could free enough.
+            too_little_free = False
+            if not too_big:
+                log.warning("free disk is below MIN_FREE_MB and deleting events cannot fix it")
+        if not (too_big or too_little_free):
+            break
+        deleted = db.delete_oldest_events(1000)
+        if not deleted:
+            break
+        removed += deleted
+    return removed
+
+
 def _enforce_storage_limits() -> dict[str, int]:
     """Apply age retention, the last-resort disk guard and the audit-log cap.
 
@@ -601,19 +659,7 @@ def _enforce_storage_limits() -> dict[str, int]:
         return {"removed": 0, "pruned_actions": pruned_actions}
 
     removed = db.delete_events_older_than(days * 24)
-    max_bytes = config.DB_MAX_MB * 1024 * 1024
-    min_free = config.MIN_FREE_MB * 1024 * 1024
-    while True:
-        too_big = bool(max_bytes and db.database_size_bytes() > max_bytes)
-        too_little_free = bool(min_free and db.disk_free_bytes() < min_free)
-        if not (too_big or too_little_free):
-            break
-        deleted = db.delete_oldest_events(1000)
-        if not deleted:
-            break
-        removed += deleted
-        if removed >= 100_000:
-            break
+    removed += _enforce_disk_guard()
     if removed:
         metrics.inc("retention_deleted_total", removed)
         log.info("retention removed %d events", removed)
@@ -642,6 +688,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     db.init_db()
+    if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
+        # These credentials only change with a restart, so ending sessions here
+        # makes rotating them lock out a copied cookie, as a password change does.
+        db.delete_all_admin_sessions()
     if setup_available():
         log.warning(
             "Dashboard account setup is available. Read the one-time token from %s "
@@ -692,6 +742,11 @@ async def auth_throttled_handler(request: Request, exc: AuthThrottled) -> Respon
     )
 
 
+@app.exception_handler(RequestRejected)
+async def request_rejected_handler(request: Request, exc: RequestRejected) -> Response:
+    return exc.response
+
+
 _LAN_NETWORKS = tuple(ipaddress.ip_network(cidr) for cidr in (
     "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7",
 ))
@@ -710,11 +765,17 @@ def _lan_client(request: Request) -> bool:
     return any(addr in network for network in _LAN_NETWORKS)
 
 
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,64}")
+
+
 @app.middleware("http")
 async def security_headers(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
     if config.WEB_LAN_ONLY and not _lan_client(request):
         return PlainTextResponse("Forbidden", status_code=403, headers={"Cache-Control": "no-store"})
-    request_id = request.headers.get("X-Request-ID") or secrets.token_hex(8)
+    # Callers may supply an id, but not text that could forge other log fields.
+    request_id = request.headers.get("X-Request-ID", "")
+    if not _REQUEST_ID.fullmatch(request_id):
+        request_id = secrets.token_hex(8)
     request.state.request_id = request_id
     metrics.inc("http_requests_total")
     started = time.monotonic()
@@ -730,7 +791,7 @@ async def security_headers(request: Request, call_next: Callable[[Request], Awai
             "request_id=%s method=%s path=%s status=%d duration_ms=%.1f",
             request_id,
             request.method,
-            request.url.path,
+            quote(request.url.path, safe="/:,"),
             response.status_code,
             (time.monotonic() - started) * 1000,
         )
@@ -768,6 +829,11 @@ def setup_token_page(*, invalid: bool = False) -> HTMLResponse:
     )
 
 
+# A 1024-character password can need 12 bytes per character once URL-encoded,
+# and the setup form sends it twice.
+_FORM_BODY_LIMIT = 32 * 1024
+
+
 @app.get("/setup", response_class=HTMLResponse)
 def setup_page(request: Request) -> Any:
     _check_throttle(_throttle_key("setup:" + _client_ip(request)))
@@ -796,7 +862,7 @@ async def setup_admin(request: Request) -> Any:
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         return HTMLResponse("Invalid setup form.", status_code=415, headers={"Cache-Control": "no-store"})
-    body = await _limited_body(request, 4096)
+    body = await _limited_body(request, _FORM_BODY_LIMIT)
     if body is None:
         return HTMLResponse("Setup form is too large.", status_code=413, headers={"Cache-Control": "no-store"})
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
@@ -830,8 +896,8 @@ async def setup_admin(request: Request) -> Any:
 
     salt = secrets.token_bytes(16)
     password_hash = await asyncio.to_thread(_password_hash, password, salt)
-    if not db.complete_admin_setup(
-        username, salt.hex(), password_hash, submitted_token, require_token=token_ok
+    if not await asyncio.to_thread(
+        db.complete_admin_setup, username, salt.hex(), password_hash, submitted_token, require_token=token_ok
     ):
         return HTMLResponse("Setup has already been completed.", status_code=409, headers={"Cache-Control": "no-store"})
     return RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
@@ -892,7 +958,7 @@ async def login_submit(request: Request) -> Any:
         )
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
         return login_page(request, error="Invalid sign-in form.", status_code=415)
-    body = await _limited_body(request, 4096)
+    body = await _limited_body(request, _FORM_BODY_LIMIT)
     if body is None:
         return login_page(request, error="Sign-in form is too large.", status_code=413)
     values = parse_qs(body.decode("utf-8", errors="replace"), keep_blank_values=True)
@@ -943,8 +1009,12 @@ async def login_submit(request: Request) -> Any:
             status_code=401,
         )
     token = secrets.token_urlsafe(32)
-    if not db.create_admin_session(
-        _hash_session_token(token), username, config.SESSION_TTL_HOURS, expected_salt=credentials[2]
+    if not await asyncio.to_thread(
+        db.create_admin_session,
+        _hash_session_token(token),
+        username,
+        config.SESSION_TTL_HOURS,
+        expected_salt=credentials[2],
     ):
         return login_page(request, error="Credentials changed. Please sign in again.", status_code=401)
     response = RedirectResponse(next_path, status_code=303)
@@ -977,6 +1047,9 @@ def logout(request: Request) -> Response:
 
 
 EVENTS_PER_PAGE = 25
+# One address can try hundreds of thousands of passwords, so its page lists only
+# the most used ones and says how many there were.
+IP_DETAIL_ROWS = 200
 PAGE_SIZES = (25, 50, 100)
 EVENT_SORTS = ("time", "ip", "username")
 EVENT_METHODS = ("connect", "password", "pubkey")
@@ -993,8 +1066,12 @@ def _normalize_utc_bound(raw: str) -> str:
         return ""
     dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     if dt.tzinfo is not None:
-        dt = dt.astimezone(UTC).replace(tzinfo=None)
-    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            dt = dt.astimezone(UTC).replace(tzinfo=None)
+        except OverflowError:
+            raise ValueError("time is out of range") from None
+    # isoformat() pads the year to four digits, which strftime does not.
+    return dt.isoformat(timespec="seconds") + "Z"
 
 
 def _event_filters(
@@ -1075,6 +1152,17 @@ def _sort_label(sort: str, direction: str) -> str:
     return f"{word} A-Z" if direction == "asc" else f"{word} Z-A"
 
 
+def _filter_params(values: dict[str, str]) -> dict[str, str]:
+    """Query parameters that reproduce the active filters."""
+    params = {key: values[key] for key in ("ip", "username", "credential", "method") if values.get(key)}
+    rng = values.get("range", "any")
+    if rng != "any":
+        params["range"] = rng
+    if rng == "custom":
+        params.update({key: values[key] for key in ("after", "before") if values.get(key)})
+    return params
+
+
 def _paging_params(
     values: dict[str, str],
     *,
@@ -1083,19 +1171,7 @@ def _paging_params(
     per_page: int,
 ) -> dict[str, str]:
     """Filter and paging query parameters shared by links on a list page."""
-    params: dict[str, str] = {}
-    for key in ("ip", "username", "credential", "method"):
-        if values.get(key):
-            params[key] = values[key]
-    rng = values.get("range", "any")
-    if rng in RANGE_HOURS:
-        params["range"] = rng
-    elif rng == "custom":
-        params["range"] = "custom"
-        if values.get("after"):
-            params["after"] = values["after"]
-        if values.get("before"):
-            params["before"] = values["before"]
+    params = _filter_params(values)
     if sort != "time":
         params["sort"] = sort
     default_dir = "desc" if sort == "time" else "asc"
@@ -1126,47 +1202,136 @@ def _sort_links(
     return links
 
 
-def _filter_links(
-    path: str,
-    values: dict[str, str],
-    *,
-    credentials_only: bool,
-    page: int,
-    sort: str,
-    direction: str,
-    per_page: int,
-    prev_cursor: str | None,
-    next_cursor: str | None,
-    has_prev: bool,
-    has_next: bool,
-) -> tuple[str | None, str | None, str]:
-    """Build the previous/next page links and the filtered CSV export URL."""
+def _requested_page(request: Request, pages: int) -> int:
+    try:
+        requested = int(request.query_params.get("page", "1"))
+    except ValueError:
+        requested = 1
+    return min(max(1, requested), pages)
+
+
+def _page_count(total: int, per_page: int) -> int:
+    return max(1, (total + per_page - 1) // per_page)
+
+
+def _neighbours(rows: list[Any], has_more: bool, *, on_cursor: bool, backward: bool) -> tuple[bool, bool]:
+    """Whether a page has a previous and a next page.
+
+    A query only looks for more rows in its own direction; the other side exists
+    because a cursor was followed from there.
+    """
+    came_from = bool(rows) and on_cursor
+    return (has_more, came_from) if backward else (came_from, has_more)
+
+
+def _event_listing(request: Request, page: str) -> dict[str, Any]:
+    """Rows, pager, filters and links for the Activity and Credentials tables."""
+    path = "/" + page
+    credentials_only = page == "credentials"
+    sort, direction, per_page = _read_paging(request)
+    filters, values, errors = _event_filters(request, credentials_only=credentials_only)
+    cursor = db.decode_event_cursor(request.query_params.get("cursor", ""), sort, direction)
+    backward = bool(request.query_params.get("back")) and cursor is not None
+
+    def fetch() -> tuple[list[dict[str, Any]], int, bool]:
+        return db.query_events_page(
+            filters,
+            limit=per_page,
+            credentials_only=credentials_only,
+            sort=sort,
+            direction=direction,
+            cursor=cursor,
+            backward=backward,
+        )
+
+    rows, total, has_more = fetch()
+    if not rows and cursor is not None:
+        # A stale cursor falls back to the first page instead of showing an
+        # empty page with no Previous link.
+        cursor, backward = None, False
+        rows, total, has_more = fetch()
+    pages = _page_count(total, per_page)
+    current = _requested_page(request, pages) if cursor is not None else 1
+    has_prev, has_next = _neighbours(rows, has_more, on_cursor=cursor is not None, backward=backward)
+
     params = _paging_params(values, sort=sort, direction=direction, per_page=per_page)
-    export_params: dict[str, str] = {}
-    for key in ("ip", "username", "credential", "method"):
-        if values.get(key):
-            export_params[key] = values[key]
-    rng = values.get("range", "any")
-    if rng in RANGE_HOURS:
-        export_params["range"] = rng
-    elif rng == "custom":
-        export_params["range"] = "custom"
-        if values.get("after"):
-            export_params["after"] = values["after"]
-        if values.get("before"):
-            export_params["before"] = values["before"]
+
+    def link(target: int, row: dict[str, Any], **extra: str) -> str:
+        token = db.encode_event_cursor(sort, direction, row)
+        return path + "?" + urlencode({**params, "page": target, "cursor": token, **extra})
+
+    export_params = _filter_params(values)
     if credentials_only:
         export_params["credentials"] = "1"
-    export_url = "/export.csv" + ("?" + urlencode(export_params) if export_params else "")
-    prev_url = None
-    next_url = None
-    if has_prev and prev_cursor:
-        prev_url = path + "?" + urlencode(
-            {**params, "page": page - 1, "cursor": prev_cursor, "back": "1"}
-        )
-    if has_next and next_cursor:
-        next_url = path + "?" + urlencode({**params, "page": page + 1, "cursor": next_cursor})
-    return prev_url, next_url, export_url
+    return {
+        "rows": rows,
+        "total": total,
+        "page": current,
+        "pages": pages,
+        "prev": link(current - 1, rows[0], back="1") if rows and has_prev else None,
+        "next": link(current + 1, rows[-1]) if rows and has_next else None,
+        "export": "/export.csv" + ("?" + urlencode(export_params) if export_params else ""),
+        "filters": values,
+        "errors": errors,
+        "filtered": bool(filters),
+        "methods": CREDENTIAL_METHODS if credentials_only else EVENT_METHODS,
+        "sort": sort,
+        "dir": direction,
+        "per_page": per_page,
+        "sort_hint": _sort_label(sort, direction),
+        "sort_links": _sort_links(path, params, sort, direction),
+        # Only the default first page of Activity follows new events.
+        "live": not credentials_only and not errors and not params and current == 1,
+    }
+
+
+def _ip_detail(request: Request, address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> dict[str, Any]:
+    """Summary, timeline page and block state for one source address."""
+    ip = str(address)
+    summary = db.get_ip_summary(ip)
+    total = int(summary["total"])
+    cursor_id = db.decode_id_cursor(request.query_params.get("cursor", ""))
+    backward = bool(request.query_params.get("back")) and cursor_id is not None
+    rows, has_more = db.get_ip_events_page(ip, limit=EVENTS_PER_PAGE, cursor_id=cursor_id, backward=backward)
+    if not rows and cursor_id is not None:
+        # A stale cursor (for example, after rows were deleted) falls back to
+        # the first page instead of a dead end with no pager links.
+        cursor_id, backward = None, False
+        rows, has_more = db.get_ip_events_page(ip, limit=EVENTS_PER_PAGE)
+    pages = _page_count(total, EVENTS_PER_PAGE)
+    current = _requested_page(request, pages) if cursor_id is not None else 1
+    has_prev, has_next = _neighbours(rows, has_more, on_cursor=cursor_id is not None, backward=backward)
+    path = f"/ip/{quote(ip, safe='')}"
+    manually_blocked = db.is_manual_block(ip)
+    subnet_blocked = db.is_subnet_blocked(ip)
+    allowlisted = db.is_allowlisted(ip)
+    can_block = address.version == 4 and address.is_global
+    return {
+        "ip": ip,
+        "summary": summary,
+        "total": total,
+        "events": rows,
+        "page": current,
+        "pages": pages,
+        "prev": (
+            f"{path}?page={current - 1}&cursor={db.encode_id_cursor(rows[0]['id'])}&back=1"
+            if rows and has_prev
+            else None
+        ),
+        "next": (
+            f"{path}?page={current + 1}&cursor={db.encode_id_cursor(rows[-1]['id'])}"
+            if rows and has_next
+            else None
+        ),
+        "variety": db.count_ip_variety(ip),
+        "credentials": db.get_ip_credentials(ip, limit=IP_DETAIL_ROWS),
+        "banners": db.get_ip_banners(ip, limit=IP_DETAIL_ROWS),
+        "manually_blocked": manually_blocked,
+        "subnet_blocked": subnet_blocked,
+        "allowlisted": allowlisted,
+        "can_block": can_block,
+        "in_blocklist": can_block and not allowlisted and (total > 0 or manually_blocked or subnet_blocked),
+    }
 
 
 def _configured_blocks(settings: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1178,7 +1343,7 @@ def _configured_blocks(settings: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _feed_ips(stats: dict[str, Any]) -> list[dict[str, Any]]:
     """Source-IP feed rows with allowlisted addresses removed."""
-    return [row for row in stats["ips"] if not db.is_allowlisted(row["ip"])]
+    return db.without_allowlisted(stats["ips"])
 
 
 def dashboard_page(request: Request, page: str, ip_address: str | None = None) -> Any:
@@ -1196,7 +1361,6 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
                 "<p>That is not a valid IP address.</p>",
                 status_code=404,
             )
-        ip_address = str(address)
     nonce = secrets.token_urlsafe(16)
     admin = admin_enabled()
     tab = request.query_params.get("tab")
@@ -1210,310 +1374,32 @@ def dashboard_page(request: Request, page: str, ip_address: str | None = None) -
         "days": db.retention_days() if page == "system" else 0,
         "admin_enabled": admin,
     }
-    activity: list[dict[str, Any]] = []
-    activity_total = 0
-    activity_page = 1
-    activity_pages = 1
-    activity_prev: str | None = None
-    activity_next: str | None = None
-    activity_export = "/export.csv"
-    activity_live = False
-    activity_filters = {key: "" for key in FILTER_KEYS}
-    activity_filters["range"] = "any"
-    activity_errors: list[str] = []
-    activity_filtered = False
-    activity_sort = "time"
-    activity_dir = "desc"
-    activity_per_page = EVENTS_PER_PAGE
-    activity_sort_hint = "Newest First"
-    activity_sort_links: dict[str, str] = {}
-    credentials: list[dict[str, Any]] = []
-    cred_total = 0
-    cred_page = 1
-    cred_pages = 1
-    cred_prev: str | None = None
-    cred_next: str | None = None
-    cred_export = "/export.csv?credentials=1"
-    cred_filters = {key: "" for key in FILTER_KEYS}
-    cred_filters["range"] = "any"
-    cred_errors: list[str] = []
-    cred_filtered = False
-    cred_summary: dict[str, list[dict[str, Any]]] = {
-        "usernames": [], "passwords": [], "pairs": []
-    }
-    cred_sort = "time"
-    cred_dir = "desc"
-    cred_per_page = EVENTS_PER_PAGE
-    cred_sort_hint = "Newest First"
-    cred_sort_links: dict[str, str] = {}
     trend_days = 30 if request.query_params.get("trend") == "30" else 7
-    trends = db.get_trends(trend_days) if page == "overview" else None
-    sessions: list[dict[str, Any]] = []
-    saved_filters: list[dict[str, Any]] = []
-    allowlist_entries: list[dict[str, str]] = []
-    subnet_block_list: list[dict[str, str]] = []
     hp_settings = db.honeypot_settings()
-    ip_detail: dict[str, Any] | None = None
-    if page == "ip":
-        ip_address = ip_address or ""
-        summary = db.get_ip_summary(ip_address)
-        total = int(summary["total"])
-        pages = max(1, (total + EVENTS_PER_PAGE - 1) // EVENTS_PER_PAGE)
-        try:
-            requested = int(request.query_params.get("page", "1"))
-        except ValueError:
-            requested = 1
-        current = min(max(1, requested), pages)
-        cursor_id = db.decode_id_cursor(request.query_params.get("cursor", ""))
-        backward = bool(request.query_params.get("back")) and cursor_id is not None
-        if cursor_id is None:
-            current = 1
-        rows, _, has_more = db.get_ip_events_page(
-            ip_address,
-            limit=EVENTS_PER_PAGE,
-            cursor_id=cursor_id,
-            backward=backward,
-        )
-        if not rows and cursor_id is not None:
-            # A stale cursor (for example, after rows were deleted) falls back
-            # to the first page instead of a dead end with no pager links.
-            cursor_id = None
-            backward = False
-            current = 1
-            rows, _, has_more = db.get_ip_events_page(ip_address, limit=EVENTS_PER_PAGE)
-        if backward:
-            has_prev = has_more
-            has_next = bool(rows) and cursor_id is not None
-        else:
-            has_prev = bool(rows) and cursor_id is not None
-            has_next = has_more
-        ip_path = quote(ip_address, safe="")
-        prev_cursor = (
-            db.encode_id_cursor(rows[0]["id"]) if rows and has_prev else None
-        )
-        next_cursor = (
-            db.encode_id_cursor(rows[-1]["id"]) if rows and has_next else None
-        )
-        manually_blocked = db.is_manual_block(ip_address)
-        subnet_blocked = db.is_subnet_blocked(ip_address)
-        allowlisted = db.is_allowlisted(ip_address)
-        can_block = address.version == 4 and address.is_global
-        allowlist_entries = db.allowlist_entries()
-        subnet_block_list = db.subnet_blocks()
-        ip_detail = {
-            "ip": ip_address,
-            "path": ip_path,
-            "summary": summary,
-            "total": total,
-            "events": rows,
-            "page": current,
-            "pages": pages,
-            "prev": (
-                f"/ip/{ip_path}?page={current - 1}&cursor={prev_cursor}&back=1"
-                if prev_cursor
-                else None
-            ),
-            "next": (
-                f"/ip/{ip_path}?page={current + 1}&cursor={next_cursor}"
-                if next_cursor
-                else None
-            ),
-            "credentials": db.get_ip_credentials(ip_address),
-            "banners": db.get_ip_banners(ip_address),
-            "manually_blocked": manually_blocked,
-            "subnet_blocked": subnet_blocked,
-            "allowlisted": allowlisted,
-            "can_block": can_block,
-            "in_blocklist": can_block and not allowlisted and (
-                total > 0 or manually_blocked or subnet_blocked
-            ),
-        }
-    elif page == "sessions":
-        sessions = db.get_attack_sessions(limit=50)
-    elif page == "credentials" and tab == "summary":
-        cred_summary = db.get_credential_summary()
-    elif page in ("activity", "credentials"):
-        credentials_only = page == "credentials"
-        sort, direction, per_page = _read_paging(request)
-        filters, values, errors = _event_filters(
-            request, credentials_only=credentials_only
-        )
-        total = db.count_events(filters, credentials_only=credentials_only)
-        pages = max(1, (total + per_page - 1) // per_page)
-        try:
-            requested = int(request.query_params.get("page", "1"))
-        except ValueError:
-            requested = 1
-        current = min(max(1, requested), pages)
-        decoded = db.decode_event_cursor(
-            request.query_params.get("cursor", ""), sort, direction
-        )
-        backward = bool(request.query_params.get("back")) and decoded is not None
-        if decoded is None:
-            current = 1
-        rows, _, has_more = db.query_events_page(
-            filters,
-            limit=per_page,
-            credentials_only=credentials_only,
-            sort=sort,
-            direction=direction,
-            cursor=decoded,
-            backward=backward,
-        )
-        if not rows and decoded is not None:
-            # A stale cursor falls back to the first page instead of showing
-            # an empty page with no Previous link.
-            decoded = None
-            backward = False
-            current = 1
-            rows, _, has_more = db.query_events_page(
-                filters,
-                limit=per_page,
-                credentials_only=credentials_only,
-                sort=sort,
-                direction=direction,
-            )
-        if backward:
-            has_prev = has_more
-            has_next = bool(rows) and decoded is not None
-        else:
-            has_prev = bool(rows) and decoded is not None
-            has_next = has_more
-        next_cursor = (
-            db.encode_event_cursor(sort, direction, rows[-1])
-            if rows and has_next
-            else None
-        )
-        prev_cursor = (
-            db.encode_event_cursor(sort, direction, rows[0])
-            if rows and has_prev
-            else None
-        )
-        prev_url, next_url, export_url = _filter_links(
-            "/" + page,
-            values,
-            credentials_only=credentials_only,
-            page=current,
-            sort=sort,
-            direction=direction,
-            per_page=per_page,
-            prev_cursor=prev_cursor,
-            next_cursor=next_cursor,
-            has_prev=has_prev,
-            has_next=has_next,
-        )
-        base_params = _paging_params(
-            values, sort=sort, direction=direction, per_page=per_page
-        )
-        sort_links = _sort_links("/" + page, base_params, sort, direction)
-        sort_hint = _sort_label(sort, direction)
-        if credentials_only:
-            credentials = rows
-            cred_total = total
-            cred_page = current
-            cred_pages = pages
-            cred_prev = prev_url
-            cred_next = next_url
-            cred_export = export_url
-            cred_filters = values
-            cred_errors = errors
-            cred_filtered = bool(filters)
-            cred_sort = sort
-            cred_dir = direction
-            cred_per_page = per_page
-            cred_sort_hint = sort_hint
-            cred_sort_links = sort_links
-            saved_filters = db.list_saved_filters()
-        else:
-            activity = rows
-            activity_total = total
-            activity_page = current
-            activity_pages = pages
-            activity_prev = prev_url
-            activity_next = next_url
-            activity_export = export_url
-            activity_filters = values
-            activity_errors = errors
-            activity_filtered = bool(filters)
-            activity_sort = sort
-            activity_dir = direction
-            activity_per_page = per_page
-            activity_sort_hint = sort_hint
-            activity_sort_links = sort_links
-            saved_filters = db.list_saved_filters()
-            activity_live = (
-                not errors
-                and not any(
-                    values.get(key)
-                    for key in ("ip", "username", "credential", "method")
-                )
-                and values.get("range", "any") == "any"
-                and current == 1
-                and sort == "time"
-                and direction == "desc"
-                and per_page == EVENTS_PER_PAGE
-            )
-    blocked = []
-    manual_blocks = []
-    if show_feed:
-        blocked = _configured_blocks(hp_settings)
-    if page == "feed" and tab == "rules":
-        manual_blocks = db.list_manual_blocks()
-        allowlist_entries = db.allowlist_entries()
-        subnet_block_list = db.subnet_blocks()
-    feed_ips = _feed_ips(stats) if show_feed else []
+    show_rules = page == "feed" and tab == "rules"
+    listing = (
+        _event_listing(request, page)
+        if page == "activity" or (page == "credentials" and tab == "attempts")
+        else None
+    )
     html = templates.get_template("dashboard.html").render(
         page=page,
-        stats=stats,
-        trends=trends,
-        trend_days=trend_days,
-        sessions=sessions,
         tab=tab,
-        blocked=blocked,
-        manual_blocks=manual_blocks,
-        saved_filters=saved_filters,
-        allowlist_entries=allowlist_entries,
-        subnet_blocks=subnet_block_list,
-        feed_ips=feed_ips,
-        honeypot_settings=hp_settings,
-        activity=activity,
-        activity_total=activity_total,
-        activity_page=activity_page,
-        activity_pages=activity_pages,
-        activity_prev=activity_prev,
-        activity_next=activity_next,
-        activity_export=activity_export,
-        activity_live=activity_live,
-        activity_filters=activity_filters,
-        activity_errors=activity_errors,
-        activity_filtered=activity_filtered,
-        activity_methods=EVENT_METHODS,
-        activity_sort=activity_sort,
-        activity_dir=activity_dir,
-        activity_per_page=activity_per_page,
-        activity_sort_hint=activity_sort_hint,
-        activity_sort_links=activity_sort_links,
+        stats=stats,
+        trends=db.get_trends(trend_days) if page == "overview" else None,
+        trend_days=trend_days,
+        sessions=db.get_attack_sessions(limit=50) if page == "sessions" else [],
+        listing=listing,
+        saved_filters=db.list_saved_filters() if listing else [],
         page_sizes=PAGE_SIZES,
-        events_per_page=activity_per_page,
-        ip_detail=ip_detail,
-        quote=quote,
-        credentials=credentials,
-        cred_total=cred_total,
-        cred_page=cred_page,
-        cred_pages=cred_pages,
-        cred_prev=cred_prev,
-        cred_next=cred_next,
-        cred_export=cred_export,
-        cred_filters=cred_filters,
-        cred_errors=cred_errors,
-        cred_filtered=cred_filtered,
-        cred_summary=cred_summary,
-        cred_methods=CREDENTIAL_METHODS,
-        cred_sort=cred_sort,
-        cred_dir=cred_dir,
-        cred_per_page=cred_per_page,
-        cred_sort_hint=cred_sort_hint,
-        cred_sort_links=cred_sort_links,
+        cred_summary=db.get_credential_summary() if page == "credentials" and tab == "summary" else None,
+        ip_detail=_ip_detail(request, address) if page == "ip" else None,
+        blocked=_configured_blocks(hp_settings) if show_feed else [],
+        feed_ips=_feed_ips(stats) if show_feed else [],
+        manual_blocks=db.list_manual_blocks() if show_rules else [],
+        allowlist_entries=db.allowlist_entries() if show_rules else [],
+        subnet_blocks=db.subnet_blocks() if show_rules else [],
+        honeypot_settings=hp_settings,
         honeypot_port=hp_settings["port"],
         csp_nonce=nonce,
         date_format=config.DATE_FORMAT,
@@ -1574,9 +1460,9 @@ def ip_report(request: Request, ip_address: str) -> Any:
         return PlainTextResponse("Not found\n", status_code=404)
     ip = str(address)
     summary = db.get_ip_summary(ip)
-    events, _ = db.get_ip_events(ip, limit=100)
-    credentials = db.get_ip_credentials(ip)
-    banners = db.get_ip_banners(ip)
+    events, _ = db.get_ip_events_page(ip, limit=100)
+    credentials = db.get_ip_credentials(ip, limit=50)
+    banners = db.get_ip_banners(ip, limit=20)
     if address.version == 4 and address.is_global:
         rules = {
             "iptables": f"iptables -A INPUT -s {ip} -j DROP",
@@ -1731,28 +1617,20 @@ def admin_unblock_ip(request: Request, ip: str) -> Any:
 
 
 @app.post("/api/blocklist-bulk")
-async def admin_block_ips(request: Request) -> Any:
+def admin_block_ips(request: Request, data: AdminJson) -> Any:
     """Admin-only: add many addresses to the manual blocklist."""
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request)
-    if error:
-        return error
-    raw_ips = data.get("ips") if data else None
+    raw_ips = data.get("ips")
     if not isinstance(raw_ips, list) or not raw_ips or len(raw_ips) > 500:
         return json_error(400, "ips must be a list of 1 to 500 addresses")
     blocked: list[str] = []
     skipped: list[str] = []
-    added = 0
     for raw in raw_ips:
-        normalized = _normalise_block_ip(str(raw)) if isinstance(raw, str) else None
+        normalized = _normalise_block_ip(raw) if isinstance(raw, str) else None
         if normalized is None:
             skipped.append(str(raw))
-            continue
-        blocked.append(normalized)
-        if db.add_manual_block(normalized):
-            added += 1
+        else:
+            blocked.append(normalized)
+    added = db.add_manual_blocks(blocked)
     if added:
         db.record_admin_action(
             _actor(request), "blocked_ips", f"{added} added of {len(blocked)} selected"
@@ -1760,42 +1638,39 @@ async def admin_block_ips(request: Request) -> Any:
     return {"ok": True, "blocked": blocked, "added": added, "skipped": skipped}
 
 
-def _normalise_subnet_cidr(raw: str) -> str | None:
-    text = str(raw or "").strip()
+def _parse_network(raw: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
     try:
-        network = ipaddress.ip_network(text, strict=False)
+        return ipaddress.ip_network(raw.strip(), strict=False)
     except ValueError:
         return None
-    if network.version != 4 or not network.is_global:
-        return None
-    if not 8 <= network.prefixlen <= 32:
+
+
+def _normalise_subnet_cidr(raw: str) -> str | None:
+    """Canonical network for a new subnet block, or None when it is not allowed."""
+    network = _parse_network(raw)
+    if network is None or not blocklist_feed.is_public_network(network) or network.prefixlen < 8:
         return None
     return str(network)
 
 
 @app.post("/api/subnet-blocks")
-async def admin_block_subnet(request: Request) -> Any:
+def admin_block_subnet(request: Request, data: AdminJson) -> Any:
     """Admin-only: block a whole public IPv4 subnet (for example a /24)."""
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request)
-    if error:
-        return error
-    if isinstance(data, dict) and data.get("cidr") is not None:
-        cidr = _normalise_subnet_cidr(str(data.get("cidr")))
+    if data.get("cidr") is not None:
+        cidr = _normalise_subnet_cidr(str(data["cidr"]))
     else:
-        raw_ip = str(data.get("ip", "")) if data else ""
-        prefix_raw = data.get("prefix", 24) if data else 24
+        prefix_raw = data.get("prefix", 24)
         if isinstance(prefix_raw, (bool, float)):
             return json_error(400, "prefix must be an integer")
         try:
             prefix = int(prefix_raw)
         except (TypeError, ValueError):
             return json_error(400, "prefix must be an integer")
-        cidr = db.normalise_subnet_block(raw_ip, prefix)
+        cidr = _normalise_subnet_cidr(f"{data.get('ip', '')}/{prefix}")
     if cidr is None:
-        return json_error(400, "subnet must be a public IPv4 network between /8 and /32")
+        return json_error(
+            400, "subnet must be a public IPv4 network between /8 and /32 that contains no private range"
+        )
     added = db.add_subnet_block(cidr)
     if added:
         db.record_admin_action(_actor(request), "blocked_subnet", cidr)
@@ -1807,9 +1682,11 @@ def admin_unblock_subnet(request: Request, cidr: str) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
-    normalized = _normalise_subnet_cidr(cidr)
-    if normalized is None:
-        return json_error(400, "subnet must be a public IPv4 network between /8 and /32")
+    # Any network can be removed, including one stored before the current rules.
+    network = _parse_network(cidr)
+    if network is None:
+        return json_error(400, "subnet must be a network in CIDR form")
+    normalized = str(network)
     removed = db.remove_subnet_block(normalized)
     if removed:
         db.record_admin_action(_actor(request), "unblocked_subnet", normalized)
@@ -1817,15 +1694,9 @@ def admin_unblock_subnet(request: Request, cidr: str) -> Any:
 
 
 @app.post("/api/allowlist")
-async def admin_allowlist_add(request: Request) -> Any:
+def admin_allowlist_add(request: Request, data: AdminJson) -> Any:
     """Admin-only: add a trusted scanner IP or CIDR to the allowlist."""
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request)
-    if error:
-        return error
-    value = db.normalise_allowlist_entry(str(data.get("value", "")) if data else "")
+    value = db.normalise_allowlist_entry(str(data.get("value", "")))
     if value is None:
         return json_error(400, "value must be an IP address or CIDR range")
     added = db.add_allowlist_entry(value)
@@ -1849,15 +1720,9 @@ def admin_allowlist_remove(request: Request, value: str) -> Any:
 
 
 @app.post("/api/events/bulk-delete")
-async def admin_bulk_delete_events(request: Request) -> Any:
+def admin_bulk_delete_events(request: Request, data: AdminJson) -> Any:
     """Admin-only: delete a list of selected event ids."""
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request)
-    if error:
-        return error
-    raw_ids = data.get("ids") if data else None
+    raw_ids = data.get("ids")
     if not isinstance(raw_ids, list) or not raw_ids or len(raw_ids) > 500:
         return json_error(400, "ids must be a list of 1 to 500 event ids")
     ids: list[int] = []
@@ -1889,16 +1754,10 @@ def api_saved_filters(request: Request) -> Any:
 
 
 @app.post("/api/saved-filters")
-async def admin_save_filter(request: Request) -> Any:
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request)
-    if error:
-        return error
-    name = str(data.get("name", "")).strip() if data else ""
-    path = str(data.get("path", "")).strip() if data else ""
-    query = str(data.get("query", "")) if data else ""
+def admin_save_filter(request: Request, data: AdminJson) -> Any:
+    name = str(data.get("name", "")).strip()
+    path = str(data.get("path", "")).strip()
+    query = str(data.get("query", ""))
     if not name or len(name) > 80:
         return json_error(400, "name must be 1 to 80 characters")
     if path not in ("/activity", "/credentials"):
@@ -1934,15 +1793,7 @@ def api_honeypot_settings(request: Request) -> Any:
 
 @app.patch("/api/honeypot-settings")
 @app.put("/api/honeypot-settings")
-async def admin_update_honeypot_settings(request: Request) -> Any:
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request)
-    if error:
-        return error
-    if data is None:
-        return json_error(400, "json object required")
+async def admin_update_honeypot_settings(request: Request, data: AdminJson) -> Any:
     old = db.honeypot_settings()
     group = "all"
     if request.method == "PATCH":
@@ -1967,6 +1818,8 @@ async def admin_update_honeypot_settings(request: Request) -> Any:
     banner = " ".join(banner_raw.split())
     if not banner or len(banner) > 200:
         return json_error(400, "banner must be 1 to 200 characters")
+    if group != "blocklist" and not (banner.isascii() and banner.isprintable()):
+        return json_error(400, "banner must be printable ASCII")
     for name, raw, low, high in (
         ("min_events", min_raw, 1, 100_000),
         ("window_hours", window_raw, 0, 87_600),
@@ -1976,7 +1829,18 @@ async def admin_update_honeypot_settings(request: Request) -> Any:
             return json_error(400, f"{name} must be an integer")
         if not low <= raw <= high:
             return json_error(400, f"{name} must be between {low} and {high}")
-    saved = db.set_honeypot_settings(
+    if config.HONEYPOT_ENABLED and (old["port"], old["banner"]) != (port_raw, banner):
+        # Try the change before storing it, so a port that cannot be bound never
+        # becomes the saved setting.
+        try:
+            await honeypot.restart({"port": port_raw, "banner": banner})
+        except Exception:
+            log.exception("could not restart honeypot with the requested settings")
+            with suppress(Exception):
+                await honeypot.restart()
+            return json_error(400, f"could not listen on port {port_raw}")
+    saved = await asyncio.to_thread(
+        db.set_honeypot_settings,
         group=group,
         port=port_raw,
         banner=banner,
@@ -1984,23 +1848,8 @@ async def admin_update_honeypot_settings(request: Request) -> Any:
         window_hours=window_raw,
         max_ips=max_raw,
     )
-    if config.HONEYPOT_ENABLED and (old["port"], old["banner"]) != (saved["port"], saved["banner"]):
-        try:
-            await honeypot.restart()
-        except Exception:
-            log.exception("could not restart honeypot with saved settings")
-            db.set_honeypot_settings(
-                group=group,
-                port=old["port"],
-                banner=old["banner"],
-                min_events=old["min_events"],
-                window_hours=old["window_hours"],
-                max_ips=old["max_ips"],
-            )
-            with suppress(Exception):
-                await honeypot.restart()
-            return json_error(400, f"could not listen on port {port_raw}")
-    db.record_admin_action(
+    await asyncio.to_thread(
+        db.record_admin_action,
         _actor(request),
         "honeypot_settings_changed",
         f"port={saved['port']} banner={len(saved['banner'])} min_events={saved['min_events']} "
@@ -2138,7 +1987,7 @@ def api_retention(request: Request, days: int | None = None) -> Any:
 
 
 @app.put("/api/retention")
-async def admin_update_retention(request: Request) -> Any:
+def admin_update_retention(request: Request, data: SmallAdminJson) -> Any:
     """Admin-only update of the GUI retention window, persisted in app_settings.
 
     Body (JSON): {"retention_days": <int >= 0>}
@@ -2146,15 +1995,7 @@ async def admin_update_retention(request: Request) -> Any:
     Zero disables age-based purging. When automatic retention is enabled,
     the worker applies a positive window on its next pass.
     """
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-
-    data, error = await _read_json_object(request, 4096)
-    if error:
-        return error
-
-    raw = data.get("retention_days") if isinstance(data, dict) else None
+    raw = data.get("retention_days")
     if raw is None:
         return json_error(400, "retention_days is required")
     if isinstance(raw, (bool, float)):
@@ -2178,18 +2019,12 @@ async def admin_update_retention(request: Request) -> Any:
 
 
 @app.put("/api/admin/password-min-length")
-async def admin_update_password_min_length(request: Request) -> Any:
+def admin_update_password_min_length(request: Request, data: SmallAdminJson) -> Any:
     """Admin-only update of the admin password minimum length, saved in app_settings.
 
     Body (JSON): {"password_min_length": <int 8-128>}
     """
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
-    data, error = await _read_json_object(request, 4096)
-    if error:
-        return error
-    raw = data.get("password_min_length") if isinstance(data, dict) else None
+    raw = data.get("password_min_length")
     if raw is None:
         return json_error(400, "password_min_length is required")
     if isinstance(raw, (bool, float)):
@@ -2206,27 +2041,29 @@ async def admin_update_password_min_length(request: Request) -> Any:
 
 
 @app.post("/api/admin/password")
-async def admin_change_password(request: Request) -> Any:
+def admin_change_password(request: Request, data: SmallAdminJson) -> Any:
     """Change the stored admin password after re-checking the current one.
 
     Every dashboard session is revoked afterwards, so a leaked cookie stops
     working as soon as the password rotates.
     """
-    denied = await asyncio.to_thread(_admin_guard, request)
-    if denied:
-        return denied
     credentials = _admin_credentials()
     if not credentials or credentials[2] is None:
         return json_error(409, "this install signs in with WEB_ADMIN_USER/WEB_ADMIN_PASS")
-    data, error = await _read_json_object(request, 4096)
-    if error:
-        return error
 
-    current = data.get("current_password") if isinstance(data, dict) else None
-    new_password = data.get("new_password") if isinstance(data, dict) else None
+    current = data.get("current_password")
+    new_password = data.get("new_password")
     if not isinstance(current, str) or not isinstance(new_password, str):
         return json_error(400, "current_password and new_password are required")
-    if not await asyncio.to_thread(_verify_admin_credentials, credentials[0], current, credentials):
+    # A copied session cookie must not allow unlimited guesses at the password.
+    throttle_key = _throttle_key("password:" + _client_ip(request))
+    _check_throttle(throttle_key, reserve=True)
+    verified = False
+    try:
+        verified = _verify_admin_credentials(credentials[0], current, credentials)
+    finally:
+        _finish_auth_attempt(throttle_key, verified)
+    if not verified:
         return json_error(403, "current password is not correct")
     min_length = db.password_min_length()
     if len(new_password) < min_length:
@@ -2235,7 +2072,7 @@ async def admin_change_password(request: Request) -> Any:
         return json_error(400, "new_password must be 1024 characters or fewer")
 
     salt = secrets.token_bytes(16)
-    password_hash = await asyncio.to_thread(_password_hash, new_password, salt)
+    password_hash = _password_hash(new_password, salt)
     revoked = db.update_admin_password(salt.hex(), password_hash, expected_salt=credentials[2])
     if revoked is None:
         return json_error(409, "admin credentials changed during update")
@@ -2352,14 +2189,16 @@ def status_summary() -> Response:
 @app.get("/metrics")
 def prometheus_metrics() -> Response:
     """Prometheus scrape endpoint; exposes aggregates only, never event rows."""
-    counts = db.get_status_counts()
+    db_ok = db.ping()
     metrics.set_gauge("active_connections", honeypot.active_connections())
     metrics.set_gauge("event_writes_pending", db.pending_events())
     metrics.set_gauge("database_size_bytes", db.database_size_bytes())
     metrics.set_gauge("disk_free_bytes", db.disk_free_bytes())
-    metrics.set_gauge("database_up", 1 if db.ping() else 0)
+    metrics.set_gauge("database_up", 1 if db_ok else 0)
     metrics.set_gauge("uptime_seconds", round(time.monotonic() - _STARTED_MONOTONIC, 1))
-    metrics.set_gauge("events_total", counts["events_total"])
-    metrics.set_gauge("auth_attempts_total", counts["auth_total"])
-    metrics.set_gauge("unique_ips_total", counts["unique_ips"])
+    if db_ok:
+        counts = db.get_status_counts()
+        metrics.set_gauge("events_total", counts["events_total"])
+        metrics.set_gauge("auth_attempts_total", counts["auth_total"])
+        metrics.set_gauge("unique_ips_total", counts["unique_ips"])
     return Response(metrics.render(), media_type="text/plain; version=0.0.4; charset=utf-8")

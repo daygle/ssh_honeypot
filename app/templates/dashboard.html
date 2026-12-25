@@ -451,11 +451,7 @@
   .feed .ip { color: var(--text); min-width: 13rem; }
   .feed .meta { color: var(--dim); font-size: .78rem; margin-left: auto; text-align: right; }
   .feed .empty { color: var(--dim); font-family: var(--sans); justify-content: center; padding: 1.6rem; }
-  .format-control { display: inline-flex; align-items: center; gap: .35rem; }
-  .format-control .chip { font-size: .72rem; padding: .28rem .5rem; }
-  .format-control select { max-width: 12rem; }
   .muted { color: var(--muted); }
-  .format-control select { font-family: var(--mono); font-size: .72rem; }
   .ev-del { margin-left: .4rem; font-size: .7rem; padding: .18rem .42rem; }
   .ev-del:hover { border-color: rgba(255, 107, 129, .6); color: var(--rose); }
   .ev-del.confirm { border-color: var(--rose); color: var(--rose); }
@@ -662,22 +658,23 @@
   </div>
 </header>
 
-{% macro filter_form(action, values, methods, errors, export_url, page_sizes, sort, direction, per_page) %}
+{% macro filter_form(action, listing, page_sizes) %}
+{% set values = listing.filters %}
 {% set fid = action[1:] %}
 <form class="filter-form" method="get" action="{{ action }}">
   <div class="filter-field phone-sort">
     <label for="{{ fid }}-sort">Sort by</label>
     <select id="{{ fid }}-sort" name="sort">
-      <option value="time"{% if sort == 'time' %} selected{% endif %}>Time</option>
-      <option value="ip"{% if sort == 'ip' %} selected{% endif %}>IP address</option>
-      <option value="username"{% if sort == 'username' %} selected{% endif %}>Username</option>
+      <option value="time"{% if listing.sort == 'time' %} selected{% endif %}>Time</option>
+      <option value="ip"{% if listing.sort == 'ip' %} selected{% endif %}>IP address</option>
+      <option value="username"{% if listing.sort == 'username' %} selected{% endif %}>Username</option>
     </select>
   </div>
   <div class="filter-field phone-sort">
     <label for="{{ fid }}-dir">Order</label>
     <select id="{{ fid }}-dir" name="dir">
-      <option value="desc"{% if direction == 'desc' %} selected{% endif %}>Descending</option>
-      <option value="asc"{% if direction == 'asc' %} selected{% endif %}>Ascending</option>
+      <option value="desc"{% if listing.dir == 'desc' %} selected{% endif %}>Descending</option>
+      <option value="asc"{% if listing.dir == 'asc' %} selected{% endif %}>Ascending</option>
     </select>
   </div>
   <div class="filter-field">
@@ -696,7 +693,7 @@
     <label for="{{ fid }}-method">Method</label>
     <select id="{{ fid }}-method" name="method">
       <option value="">Any method</option>
-      {% for method in methods %}
+      {% for method in listing.methods %}
       <option value="{{ method }}"{% if values.method == method %} selected{% endif %}>{{ method | title }}</option>
       {% endfor %}
     </select>
@@ -716,7 +713,7 @@
     <label for="{{ fid }}-per-page">Rows per page</label>
     <select id="{{ fid }}-per-page" name="per_page">
       {% for size in page_sizes %}
-      <option value="{{ size }}"{% if per_page == size %} selected{% endif %}>{{ size }}</option>
+      <option value="{{ size }}"{% if listing.per_page == size %} selected{% endif %}>{{ size }}</option>
       {% endfor %}
     </select>
   </div>
@@ -730,19 +727,19 @@
       <input id="{{ fid }}-before" name="before" type="datetime-local" value="{{ values.before }}">
     </div>
   </div>
-  {% if errors %}
-  <p class="filter-errors" role="alert">{{ errors | join(' ') }}</p>
+  {% if listing.errors %}
+  <p class="filter-errors" role="alert">{{ listing.errors | join(' ') }}</p>
   {% endif %}
   <div class="filter-actions">
     <button class="chip" type="submit">Apply filters</button>
     <a class="chip" href="{{ action }}">Reset</a>
-    <a class="chip" href="{{ export_url }}">Export filtered CSV</a>
+    <a class="chip" href="{{ listing.export }}">Export filtered CSV</a>
   </div>
 </form>
 {% endmacro %}
 
-{% macro sort_th(label, key, sort, direction, links) %}
-<th><a class="sort-link{% if sort == key %} active{% endif %}" href="{{ links[key] }}">{{ label }}{% if sort == key %} <span aria-hidden="true">{{ '↓' if direction == 'desc' else '↑' }}</span>{% endif %}</a></th>
+{% macro sort_th(label, key, listing) %}
+<th><a class="sort-link{% if listing.sort == key %} active{% endif %}" href="{{ listing.sort_links[key] }}">{{ label }}{% if listing.sort == key %} <span aria-hidden="true">{{ '↓' if listing.dir == 'desc' else '↑' }}</span>{% endif %}</a></th>
 {% endmacro %}
 
 {% macro saved_filters_bar(action, saved_filters, admin) %}
@@ -892,20 +889,17 @@
       <h1>Recent Activity</h1>
       <p class="lede">Every connection, credential attempt and client banner the honeypot recorded, newest first.</p>
     </div>
-{% endif %}
-
-{% if page == 'activity' %}
     <article class="panel" id="activity">
       <div class="panel-head">
-        <span class="hint" id="activity-hint">{{ activity_total }} event{{ 's' if activity_total != 1 }}{% if activity_filtered %} matched{% endif %} · {{ activity_sort_hint }}{% if not activity_live %} · Live updates paused{% endif %}</span>
+        <span class="hint" id="activity-hint">{{ listing.total }} event{{ 's' if listing.total != 1 }}{% if listing.filtered %} matched{% endif %} · {{ listing.sort_hint }}{% if not listing.live %} · Live updates paused{% endif %}</span>
         <span class="spacer"></span>
         <div class="head-actions">
-          <a class="chip" href="{{ activity_export }}">Export CSV</a>
+          <a class="chip" href="{{ listing.export }}">Export CSV</a>
           {% if retention.admin_enabled %}<button class="chip phone-only" id="bulk-select-all" type="button">Select all</button>{% endif %}
           {% if retention.admin_enabled %}<button class="chip danger" id="purge-all" type="button">Delete All Records</button>{% endif %}
         </div>
       </div>
-      {{ filter_form('/activity', activity_filters, activity_methods, activity_errors, activity_export, page_sizes, activity_sort, activity_dir, activity_per_page) }}
+      {{ filter_form('/activity', listing, page_sizes) }}
       {{ saved_filters_bar('/activity', saved_filters, retention.admin_enabled) }}
       {% if retention.admin_enabled %}
       <div class="bulk-bar" id="bulk-bar" hidden>
@@ -920,18 +914,18 @@
           <thead>
             <tr>
               {% if retention.admin_enabled %}<th><input type="checkbox" id="bulk-all" aria-label="Select all events on this page"></th>{% endif %}
-              {{ sort_th('Time', 'time', activity_sort, activity_dir, activity_sort_links) }}
-              {{ sort_th('Source IP', 'ip', activity_sort, activity_dir, activity_sort_links) }}
+              {{ sort_th('Time', 'time', listing) }}
+              {{ sort_th('Source IP', 'ip', listing) }}
               <th>Port</th>
               <th>Event</th>
-              {{ sort_th('Username', 'username', activity_sort, activity_dir, activity_sort_links) }}
+              {{ sort_th('Username', 'username', listing) }}
               <th>Credential</th>
               <th>Client Banner</th>
               {% if retention.admin_enabled %}<th>Actions</th>{% endif %}
             </tr>
           </thead>
           <tbody id="recent-body">
-            {% for e in activity %}
+            {% for e in listing.rows %}
             <tr>
               {% if retention.admin_enabled %}<td class="mono dimmed" data-label="Select"><input class="bulk-check" type="checkbox" value="{{ e.id }}" data-ip="{{ e.ip }}" aria-label="Select event {{ e.id }}"></td>{% endif %}
               <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
@@ -946,15 +940,15 @@
               </td>{% endif %}
             </tr>
             {% else %}
-            <tr class="empty-row"><td colspan="{{ 9 if retention.admin_enabled else 7 }}">{% if activity_filtered %}No events match these filters.{% else %}No attempts recorded yet - the honeypot is listening.{% endif %}</td></tr>
+            <tr class="empty-row"><td colspan="{{ 9 if retention.admin_enabled else 7 }}">{% if listing.filtered %}No events match these filters.{% else %}No attempts recorded yet - the honeypot is listening.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      <div class="pager" id="activity-pager"{% if activity_pages <= 1 %} hidden{% endif %}>
-        {% if activity_prev %}<a class="chip" href="{{ activity_prev }}">← Newer</a>{% endif %}
-        <span>Page {{ activity_page }} of {{ activity_pages }}</span>
-        {% if activity_next %}<a class="chip" href="{{ activity_next }}">Older →</a>{% endif %}
+      <div class="pager" id="activity-pager"{% if listing.pages <= 1 %} hidden{% endif %}>
+        {% if listing.prev %}<a class="chip" href="{{ listing.prev }}">← Newer</a>{% endif %}
+        <span>Page {{ listing.page }} of {{ listing.pages }}</span>
+        {% if listing.next %}<a class="chip" href="{{ listing.next }}">Older →</a>{% endif %}
       </div>
     </article>
   </section>
@@ -1039,28 +1033,28 @@
     <article class="panel" id="credentials">
       <div class="panel-head">
         <h2>Credential Attempts</h2>
-        <span class="hint">{{ cred_total }} attempt{{ 's' if cred_total != 1 }}{% if cred_filtered %} matched{% else %} recorded{% endif %} · {{ cred_sort_hint }}</span>
+        <span class="hint">{{ listing.total }} attempt{{ 's' if listing.total != 1 }}{% if listing.filtered %} matched{% else %} recorded{% endif %} · {{ listing.sort_hint }}</span>
         <span class="spacer"></span>
         <div class="head-actions">
-          <a class="chip" href="{{ cred_export }}">Export CSV</a>
+          <a class="chip" href="{{ listing.export }}">Export CSV</a>
         </div>
       </div>
-      {{ filter_form('/credentials', cred_filters, cred_methods, cred_errors, cred_export, page_sizes, cred_sort, cred_dir, cred_per_page) }}
+      {{ filter_form('/credentials', listing, page_sizes) }}
       {{ saved_filters_bar('/credentials', saved_filters, retention.admin_enabled) }}
       <div class="table-scroll">
         <table>
           <thead>
             <tr>
-              {{ sort_th('Time', 'time', cred_sort, cred_dir, cred_sort_links) }}
-              {{ sort_th('Source IP', 'ip', cred_sort, cred_dir, cred_sort_links) }}
+              {{ sort_th('Time', 'time', listing) }}
+              {{ sort_th('Source IP', 'ip', listing) }}
               <th>Method</th>
-              {{ sort_th('Username', 'username', cred_sort, cred_dir, cred_sort_links) }}
+              {{ sort_th('Username', 'username', listing) }}
               <th>Password / Key</th>
               <th>Client Banner</th>
             </tr>
           </thead>
           <tbody id="credential-body">
-            {% for e in credentials %}
+            {% for e in listing.rows %}
             <tr>
               <td class="mono muted" data-label="Time" data-ts="{{ e.ts }}">{{ e.ts | datefmt }}</td>
               <td class="mono" data-label="IP"><a class="ip-link" href="/ip/{{ e.ip | urlencode }}">{{ e.ip }}</a></td>
@@ -1070,16 +1064,16 @@
               <td class="mono dimmed" data-label="Banner">{{ e.client_version or '-' }}</td>
             </tr>
             {% else %}
-            <tr class="empty-row"><td colspan="6">{% if cred_filtered %}No credential attempts match these filters.{% else %}No credential attempts recorded yet.{% endif %}</td></tr>
+            <tr class="empty-row"><td colspan="6">{% if listing.filtered %}No credential attempts match these filters.{% else %}No credential attempts recorded yet.{% endif %}</td></tr>
             {% endfor %}
           </tbody>
         </table>
       </div>
-      {% if cred_pages > 1 %}
+      {% if listing.pages > 1 %}
       <div class="pager">
-        {% if cred_prev %}<a class="chip" href="{{ cred_prev }}">← Newer</a>{% endif %}
-        <span>Page {{ cred_page }} of {{ cred_pages }}</span>
-        {% if cred_next %}<a class="chip" href="{{ cred_next }}">Older →</a>{% endif %}
+        {% if listing.prev %}<a class="chip" href="{{ listing.prev }}">← Newer</a>{% endif %}
+        <span>Page {{ listing.page }} of {{ listing.pages }}</span>
+        {% if listing.next %}<a class="chip" href="{{ listing.next }}">Older →</a>{% endif %}
       </div>
       {% endif %}
     </article>
@@ -1095,7 +1089,7 @@
     <article class="panel" id="ip-detail">
       <div class="panel-head">
         <h2>IP Summary</h2>
-        <span class="hint">{{ ip_detail.total }} event{{ 's' if ip_detail.total != 1 }} · {{ ip_detail.banners | length }} banner{{ 's' if ip_detail.banners | length != 1 }} · {{ ip_detail.credentials | length }} credential{{ 's' if ip_detail.credentials | length != 1 }}</span>
+        <span class="hint">{{ ip_detail.total }} event{{ 's' if ip_detail.total != 1 }} · {{ ip_detail.variety.banners }} banner{{ 's' if ip_detail.variety.banners != 1 }} · {{ ip_detail.variety.credentials }} credential{{ 's' if ip_detail.variety.credentials != 1 }}</span>
         <span class="spacer"></span>
         <div class="head-actions">
           <a class="chip" href="/ip/{{ ip_detail.ip | urlencode }}/report">Incident Report</a>
@@ -1121,13 +1115,14 @@
         <div class="ip-fact"><span class="label">Events</span><span class="value">{{ ip_detail.total }}</span></div>
         <div class="ip-fact"><span class="label">Connections</span><span class="value">{{ ip_detail.summary.connections }}</span></div>
         <div class="ip-fact"><span class="label">Credential Attempts</span><span class="value">{{ ip_detail.summary.auth_attempts }}</span></div>
-        <div class="ip-fact"><span class="label">Unique Credentials</span><span class="value">{{ ip_detail.credentials | length }}</span></div>
-        <div class="ip-fact"><span class="label">Banners</span><span class="value">{{ ip_detail.banners | length }}</span></div>
+        <div class="ip-fact"><span class="label">Unique Credentials</span><span class="value">{{ ip_detail.variety.credentials }}</span></div>
+        <div class="ip-fact"><span class="label">Banners</span><span class="value">{{ ip_detail.variety.banners }}</span></div>
         <div class="ip-fact"><span class="label">Blocklist</span><span class="value" id="ip-block-status">{% if ip_detail.allowlisted %}Allowlisted{% elif ip_detail.manually_blocked %}Manually blocked{% elif ip_detail.subnet_blocked %}Blocked by subnet{% elif ip_detail.in_blocklist %}In blocklist feed{% else %}Not in blocklist{% endif %}</span></div>
       </div>
 
       <div class="ip-section">
         <h3>Client Banners</h3>
+        {% if ip_detail.variety.banners > ip_detail.banners | length %}<p class="hint">Showing the {{ ip_detail.banners | length }} most frequent of {{ ip_detail.variety.banners }}.</p>{% endif %}
         <div class="table-scroll">
           <table>
             <thead>
@@ -1156,6 +1151,7 @@
 
       <div class="ip-section">
         <h3>Credentials Tried</h3>
+        {% if ip_detail.variety.credentials > ip_detail.credentials | length %}<p class="hint">Showing the {{ ip_detail.credentials | length }} most frequent of {{ ip_detail.variety.credentials }}.</p>{% endif %}
         <div class="table-scroll">
           <table>
             <thead>
@@ -1274,7 +1270,7 @@
         {% for row in feed_ips %}
         <li>
           <span class="ip"><a class="ip-link" href="/ip/{{ row.ip | urlencode }}">{{ row.ip }}</a>{% if retention.admin_enabled %} <button class="chip ev-del" data-ip="{{ row.ip }}" type="button" aria-label="Delete all events for {{ row.ip }}">Del</button>{% endif %}</span>
-          <span class="meta">{{ row.connections }} conn · {{ row.auth_attempts }} auth · last {{ row.last_seen | datefmt }}</span>
+          <span class="meta">{{ row.connections }} conn · {{ row.auth_attempts }} auth · last <span data-ts="{{ row.last_seen }}">{{ row.last_seen | datefmt }}</span></span>
         </li>
         {% else %}
         <li class="empty">No source IPs recorded yet.</li>
@@ -1427,7 +1423,7 @@
         </div>
         {% else %}
         <p class="settings-help">No dashboard account exists yet, so retention cannot be changed here.
-          Open <a href="/setup">/setup</a> from this machine or a private network to create one.</p>
+          Open <a href="/setup">/setup</a> and enter the one-time token to create one.</p>
         {% endif %}
       </section>
     </article>
@@ -1620,8 +1616,8 @@
   // something sensible to save instead of an empty field.
   let lastRetentionDays = DEFAULT_RETENTION_DAYS > 0 ? DEFAULT_RETENTION_DAYS : 30;
   const RECENT_COLSPAN = CAN_DELETE ? 9 : 7;
-  const RECENT_LIVE = {{ activity_live | tojson }};
-  const RECENT_PER_PAGE = {{ events_per_page | tojson }};
+  const RECENT_LIVE = {{ (listing is not none and listing.live) | tojson }};
+  const RECENT_PER_PAGE = {{ (listing.per_page if listing else 25) | tojson }};
   let activeDateFormat = DEFAULT_DATE_FORMAT;
   let activeTimezone = 'UTC';
   let activeRelativeFormat = DEFAULT_RELATIVE_FORMAT;
@@ -1676,18 +1672,21 @@
     const diff = Math.max(0, Date.now() - parsed);
     const mins = Math.floor(diff / 60000);
     if (mins < 1) return 'just now';
-    if (mins < 60) return mins + (activeRelativeFormat === 'verbose' ? ' minutes' : 'm') + ' ago';
+    const ago = (n, unit) => (activeRelativeFormat === 'verbose'
+      ? `${n} ${unit}${n === 1 ? '' : 's'} ago`
+      : `${n}${unit[0]} ago`);
+    if (mins < 60) return ago(mins, 'minute');
     const hours = Math.floor(mins / 60);
-    if (hours < 24) return hours + (activeRelativeFormat === 'verbose' ? ' hours' : 'h') + ' ago';
-    const days = Math.floor(hours / 24);
-    return days + (activeRelativeFormat === 'verbose' ? ' days' : 'd') + ' ago';
+    if (hours < 24) return ago(hours, 'hour');
+    return ago(Math.floor(hours / 24), 'day');
   }
 
   const FORMAT_KEY = 'daygle.dateFormat';
   const TIMEZONE_KEY = 'daygle.timezone';
   const RELATIVE_KEY = 'daygle.relativeFormat';
-  let currentRecent = [];
-  let currentFeed = [];
+  // Null until the first refresh, so the server-rendered rows stay on screen.
+  let currentRecent = null;
+  let currentFeed = null;
 
   function applyFormat() {
     const statsEl = $('#stat-last');
@@ -1698,11 +1697,10 @@
     $('#utc-clock').textContent = fmtTs(new Date().toISOString());
     const generatedAt = $('#generated-at');
     if (generatedAt) generatedAt.textContent = fmtTs(generatedAt.dataset.ts);
-    renderRecent(currentRecent);
-    renderFeed(currentFeed);
-    // The admin audit list is rendered server-side with DATE_FORMAT and has no
-    // JSON feed to redraw, so its stamps are re-formatted in place.
-    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts], #recent-body [data-ts], #ip-detail [data-ts]').forEach((el) => {
+    if (currentRecent) renderRecent(currentRecent);
+    if (currentFeed) renderFeed(currentFeed);
+    // Rows the server rendered use DATE_FORMAT; re-format their stamps in place.
+    document.querySelectorAll('#admin-actions [data-ts], #credential-body [data-ts], #recent-body [data-ts], #feed-list [data-ts], #ip-detail [data-ts]').forEach((el) => {
       el.textContent = fmtTs(el.dataset.ts);
     });
   }
@@ -2090,9 +2088,11 @@
 
   function renderRecent(rows) {
     if (!RECENT_LIVE || !$('#recent-body')) return;
+    // A live refresh must not drop the rows an admin has just ticked.
+    const ticked = new Set([...document.querySelectorAll('.bulk-check:checked')].map((c) => c.value));
     $('#recent-body').innerHTML = rows.length ? rows.map((e) => `
       <tr>
-        ${CAN_DELETE ? `<td class="mono dimmed" data-label="Select"><input class="bulk-check" type="checkbox" value="${esc(e.id)}" data-ip="${esc(e.ip)}" aria-label="Select event ${esc(e.id)}"></td>` : ''}
+        ${CAN_DELETE ? `<td class="mono dimmed" data-label="Select"><input class="bulk-check" type="checkbox" value="${esc(e.id)}" data-ip="${esc(e.ip)}" aria-label="Select event ${esc(e.id)}"${ticked.has(String(e.id)) ? ' checked' : ''}></td>` : ''}
         <td class="mono muted" data-label="Time">${esc(fmtTs(e.ts))}</td>
         <td class="mono" data-label="IP"><a class="ip-link" href="/ip/${encodeURIComponent(e.ip)}">${esc(e.ip)}</a></td>
         <td class="mono dimmed" data-label="Port">${e.ip_port ?? '-'}</td>
@@ -2128,7 +2128,7 @@
       return;
     }
     pager.hidden = false;
-    const last = currentRecent.length ? currentRecent[currentRecent.length - 1] : null;
+    const last = currentRecent?.length ? currentRecent[currentRecent.length - 1] : null;
     const next = last ? `/activity?page=2&cursor=${encodeTimeCursor(last)}` : '/activity?page=2';
     pager.innerHTML = `<span>Page 1 of ${pages}</span><a class="chip" href="${next}">Older →</a>`;
   }
@@ -2158,7 +2158,6 @@
       currentRecent = s.recent;
       currentFeed = s.feed_ips ?? s.ips;
       renderRecent(currentRecent);
-      updateBulkBar();
       renderActivityPager(s.events_total ?? 0);
       renderFeed(currentFeed);
       $('#pill').classList.remove('stale');
@@ -2200,9 +2199,6 @@
       btn.disabled = true;
       btn.classList.add('confirm');
       setTimeout(() => { if (btn.parentNode) btn.remove(); }, 1200);
-    } else if (state === 'reset') {
-      btn.disabled = false;
-      btn.classList.remove('confirm');
     } else if (state === 'err') {
       btn.disabled = false;
       btn.textContent = 'Retry';
@@ -2288,8 +2284,9 @@
       if (!RECENT_LIVE) { window.location.reload(); return; }
       await refresh();
     } catch (_) {
-      purgeAllBtn.disabled = false;
       window.alert('Could not delete records. Please sign in again and retry.');
+    } finally {
+      purgeAllBtn.disabled = false;
     }
   });
 
@@ -2389,10 +2386,13 @@
         if (status) status.textContent = 'Enter a filter name first.';
         return;
       }
+      // A page position is not part of a filter, and its cursor goes stale.
+      const query = new URLSearchParams(location.search);
+      ['page', 'cursor', 'back'].forEach((key) => query.delete(key));
       try {
         await adminFetch('/api/saved-filters', {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name, path: '/' + nameId, query: location.search.replace(/^\?/, '') }),
+          body: JSON.stringify({ name, path: '/' + nameId, query: query.toString() }),
         });
         window.location.reload();
       } catch (err) {
@@ -2598,7 +2598,9 @@
   tickClock();
   setInterval(tickClock, 1000);
   refresh();
-  setInterval(refresh, 30000);
+  // Hidden tabs skip the poll, which aggregates the whole event table.
+  setInterval(() => { if (!document.hidden) refresh(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>

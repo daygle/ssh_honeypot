@@ -1425,3 +1425,55 @@ def test_dashboard_card_spacing(dashboard):
                     assert gap == pytest.approx(16, abs=0.5), (path, width, gap)
         finally:
             browser.close()
+
+
+def test_live_table_survives_failed_and_repeated_refreshes(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    _insert_event("2026-03-06T12:00:00Z", "8.8.4.80", "password", "liveuser", "livepw")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        context = browser.new_context(viewport={"width": 1280, "height": 900}, timezone_id="UTC")
+        try:
+            page = context.new_page()
+            page.on("dialog", lambda dialog: dialog.accept())
+            _sign_in(page, dashboard)
+            rows = page.locator("#recent-body .bulk-check")
+
+            # A failing stats request must leave the server-rendered rows alone.
+            page.route("**/api/stats", lambda route: route.fulfill(status=500, body="{}"))
+            for path, marker in (("/activity", "#recent-body"), ("/feed", "#feed-list")):
+                page.goto(dashboard + path, wait_until="load")
+                page.wait_for_selector("#pill.stale")
+                assert "8.8.4.80" in page.locator(marker).inner_text()
+            page.unroute("**/api/stats")
+
+            # A refresh keeps the ticked row.
+            with page.expect_response("**/api/stats"):
+                page.goto(dashboard + "/activity", wait_until="load")
+            page.wait_for_selector("#pill:not(.stale)")
+            rows.first.check()
+            ticked = rows.first.get_attribute("value")
+            with page.expect_response("**/api/stats"):
+                page.evaluate("refresh()")
+            page.wait_for_selector("#bulk-bar:not([hidden])")
+            assert page.locator(f'#recent-body .bulk-check[value="{ticked}"]').is_checked()
+
+            # A saved filter keeps the filter but not the page position.
+            page.goto(dashboard + "/activity?username=liveuser&page=2&cursor=stale&back=1", wait_until="load")
+            page.fill("#activity-save-filter-name", "Live filter")
+            page.click('[data-save-filter="activity"]')
+            link = page.locator('#activity-saved-filters a:has-text("Live filter")')
+            link.wait_for()
+            assert link.get_attribute("href") == "/activity?username=liveuser"
+            page.locator("#activity-saved-filters .saved-del").first.click()
+
+            # Deleting everything leaves the button usable for the next batch.
+            page.goto(dashboard + "/activity", wait_until="load")
+            page.click("#purge-all")
+            page.wait_for_selector("#recent-body .empty-row")
+            page.wait_for_selector("#purge-all:not([disabled])")
+        finally:
+            context.close()
+            browser.close()
