@@ -1791,9 +1791,19 @@ def api_honeypot_settings(request: Request) -> Any:
     return {**db.honeypot_settings(), "enabled": config.HONEYPOT_ENABLED}
 
 
+# Held from reading the old settings until the new ones are saved. Otherwise an
+# overlapping request could leave the listener on one port and save another.
+_honeypot_settings_lock = asyncio.Lock()
+
+
 @app.patch("/api/honeypot-settings")
 @app.put("/api/honeypot-settings")
 async def admin_update_honeypot_settings(request: Request, data: AdminJson) -> Any:
+    async with _honeypot_settings_lock:
+        return await _update_honeypot_settings(request, data)
+
+
+async def _update_honeypot_settings(request: Request, data: dict[str, Any]) -> Any:
     old = db.honeypot_settings()
     group = "all"
     if request.method == "PATCH":
