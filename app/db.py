@@ -137,8 +137,6 @@ def _schema_v5(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_events_event_id ON events (event, id)")
 
 
-# (version, description, apply) in ascending order. Versions are never reused,
-# reordered or skipped: the runner stops at SCHEMA_VERSION.
 def _schema_v6(conn: sqlite3.Connection) -> None:
     """Subnet blocks, allowlist entries and saved dashboard filters."""
     conn.execute(
@@ -309,8 +307,20 @@ _local = threading.local()
 _generation = 0
 
 
+def _create_private(path: Path) -> None:
+    """Create an empty owner-only file, so its content is never briefly readable.
+
+    Raises FileExistsError when something is already there.
+    """
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+
+
 def _open() -> sqlite3.Connection:
     config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # The database holds the setup token, the password hash and captured
+    # credentials. SQLite gives the -wal and -shm files the same mode.
+    with contextlib.suppress(FileExistsError):
+        _create_private(config.DB_PATH)
     conn = sqlite3.connect(config.DB_PATH, timeout=15, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -462,8 +472,9 @@ def _write_setup_token_file(token: str | None) -> None:
     try:
         if token:
             path.parent.mkdir(parents=True, exist_ok=True)
+            path.unlink(missing_ok=True)
+            _create_private(path)
             path.write_text(token + "\n", encoding="utf-8")
-            os.chmod(path, 0o600)
         else:
             path.unlink(missing_ok=True)
     except OSError:
@@ -553,6 +564,10 @@ def init_db() -> None:
             )
     purge_expired_admin_sessions()
     _write_setup_token_file(token)
+    # Files created by older versions followed the umask, usually 0644.
+    for suffix in ("", "-wal", "-shm"):
+        with contextlib.suppress(OSError):
+            os.chmod(str(config.DB_PATH) + suffix, 0o600)
 
 
 def admin_setup_required() -> bool:
@@ -1069,20 +1084,10 @@ def is_allowlisted(ip: str) -> bool:
     return _covered_by_allowlist(ip)
 
 
-def normalise_subnet_block(raw: str, prefix: int = 24) -> str | None:
-    """Canonical public IPv4 network for a subnet block, or None when invalid."""
-    try:
-        address = ipaddress.ip_address(str(raw or "").strip())
-    except ValueError:
-        return None
-    if address.version != 4 or not address.is_global:
-        return None
-    if not 8 <= prefix <= 32:
-        return None
-    network = ipaddress.ip_network(f"{address}/{prefix}", strict=False)
-    if not network.is_global:
-        return None
-    return str(network)
+def without_allowlisted(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows whose ``ip`` is not allowlisted, reading the allowlist only once."""
+    networks = _allowlist_networks()
+    return [row for row in rows if not _covered_by_allowlist(row["ip"], networks)]
 
 
 def subnet_blocks() -> list[dict[str, str]]:
@@ -1197,6 +1202,16 @@ def add_manual_block(ip: str) -> bool:
         return bool(cur.rowcount)
 
 
+def add_manual_blocks(ips: list[str]) -> int:
+    """Add addresses to the manual blocklist together; returns how many were new."""
+    now = now_iso()
+    with _connect() as conn:
+        return conn.executemany(
+            "INSERT OR IGNORE INTO manual_blocks (ip, created_at) VALUES (?, ?)",
+            [(ip, now) for ip in ips],
+        ).rowcount
+
+
 def remove_manual_block(ip: str) -> bool:
     """Remove an address from the manual blocklist. Returns True if removed."""
     with _connect() as conn:
@@ -1228,16 +1243,13 @@ def get_ip_events_page(
     limit: int = 25,
     cursor_id: int | None = None,
     backward: bool = False,
-) -> tuple[list[dict[str, Any]], int, bool]:
-    """One address's events, newest row id first, plus total and more flag.
+) -> tuple[list[dict[str, Any]], bool]:
+    """One address's events, newest row id first, plus a more flag.
 
     Pages are keyed by the row id instead of an OFFSET. ``backward`` asks for
     the page before ``cursor_id``; rows still come back newest first. The
     boolean is true when another page exists in the query direction.
     """
-    conn = _connect()
-    total_row = conn.execute("SELECT COUNT(*) AS c FROM events WHERE ip = ?", (ip,)).fetchone()
-    total = int(total_row["c"]) if total_row else 0
     params: list[Any] = [ip]
     clause = ""
     reverse = bool(backward and cursor_id is not None)
@@ -1248,29 +1260,35 @@ def get_ip_events_page(
     order = "ASC" if reverse else "DESC"
     fetch_limit = max(1, limit)
     select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events WHERE ip = ?{clause} ORDER BY id {order} LIMIT ?"  # nosec B608  # noqa: S608
-    rows = conn.execute(select_sql, [*params, fetch_limit + 1]).fetchall()
+    rows = _connect().execute(select_sql, [*params, fetch_limit + 1]).fetchall()
     has_more = len(rows) > fetch_limit
     result = [dict(row) for row in rows[:fetch_limit]]
     if reverse:
         result.reverse()
-    return result, total, has_more
+    return result, has_more
 
 
-def get_ip_events(
-    ip: str,
-    limit: int = 25,
-    cursor_id: int | None = None,
-    backward: bool = False,
-) -> tuple[list[dict[str, Any]], int]:
-    """One address's events and total count, without the more flag."""
-    rows, total, _ = get_ip_events_page(
-        ip, limit=limit, cursor_id=cursor_id, backward=backward
-    )
-    return rows, total
+def count_ip_variety(ip: str) -> dict[str, int]:
+    """How many distinct credentials and client banners one address sent."""
+    conn = _connect()
+    credentials = conn.execute(
+        """
+        SELECT COUNT(*) AS c FROM (
+            SELECT DISTINCT event, username, detail FROM events
+            WHERE ip = ? AND event IN ('password', 'pubkey')
+        )
+        """,
+        (ip,),
+    ).fetchone()
+    banners = conn.execute(
+        "SELECT COUNT(DISTINCT client_version) AS c FROM events WHERE ip = ? AND client_version != ''",
+        (ip,),
+    ).fetchone()
+    return {"credentials": int(credentials["c"]), "banners": int(banners["c"])}
 
 
-def get_ip_credentials(ip: str) -> list[dict[str, Any]]:
-    """Every distinct credential one address tried, most tried first."""
+def get_ip_credentials(ip: str, limit: int) -> list[dict[str, Any]]:
+    """Distinct credentials one address tried, most tried first."""
     rows = _connect().execute(
         """
         SELECT event, username, detail, COUNT(*) AS attempts,
@@ -1279,13 +1297,14 @@ def get_ip_credentials(ip: str) -> list[dict[str, Any]]:
         WHERE ip = ? AND event IN ('password', 'pubkey')
         GROUP BY event, username, detail
         ORDER BY attempts DESC, last_seen DESC
+        LIMIT ?
         """,
-        (ip,),
+        (ip, max(1, limit)),
     ).fetchall()
     return [dict(row) for row in rows]
 
 
-def get_ip_banners(ip: str) -> list[dict[str, Any]]:
+def get_ip_banners(ip: str, limit: int) -> list[dict[str, Any]]:
     """Client banners one address sent, most seen first."""
     rows = _connect().execute(
         """
@@ -1295,8 +1314,9 @@ def get_ip_banners(ip: str) -> list[dict[str, Any]]:
         WHERE ip = ? AND client_version IS NOT NULL AND client_version != ''
         GROUP BY client_version
         ORDER BY events DESC, last_seen DESC
+        LIMIT ?
         """,
-        (ip,),
+        (ip, max(1, limit)),
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -1440,17 +1460,6 @@ def _event_where(
     return " WHERE " + " AND ".join(clauses), params
 
 
-def count_events(
-    filters: dict[str, str] | None = None,
-    credentials_only: bool = False,
-) -> int:
-    """Count events matching the filters."""
-    where, params = _event_where(filters, credentials_only=credentials_only)
-    sql = f"SELECT COUNT(*) AS c FROM events{where}"  # nosec B608  # noqa: S608
-    row = _connect().execute(sql, params).fetchone()
-    return int(row["c"]) if row else 0
-
-
 EVENT_SORT_COLUMNS: dict[str, str] = {
     "time": "ts",
     "ip": "ip",
@@ -1466,53 +1475,58 @@ def _cursor_key(sort: str, row: dict[str, Any]) -> str:
     return str(row.get("ip") or "")
 
 
-def encode_event_cursor(sort: str, direction: str, row: dict[str, Any]) -> str:
-    """Opaque cursor pointing at one row for the given sort order."""
-    payload = {"s": sort, "d": direction, "k": _cursor_key(sort, row), "i": int(row["id"])}
+def _encode_cursor(payload: dict[str, Any]) -> str:
     raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
-def decode_event_cursor(token: str, sort: str, direction: str) -> dict[str, Any] | None:
-    """Decode a cursor, or return None when it is malformed or for another sort."""
+def _decode_cursor(token: str, max_len: int) -> dict[str, Any] | None:
+    """Decode a cursor holding a row id SQLite can bind, or return None."""
     token = (token or "").strip()
-    if not token or len(token) > MAX_CURSOR_LEN:
+    if not token or len(token) > max_len:
         return None
     try:
         padded = token + "=" * (-len(token) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(payload, dict) or payload.get("s") != sort or payload.get("d") != direction:
-        return None
-    key = payload.get("k")
-    row_id = payload.get("i")
-    if not isinstance(key, str) or not isinstance(row_id, int) or isinstance(row_id, bool):
-        return None
-    return {"key": key, "id": row_id}
-
-
-def encode_id_cursor(row_id: int) -> str:
-    """Opaque row-id cursor for the IP timeline."""
-    raw = json.dumps({"i": int(row_id)}, separators=(",", ":")).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-
-
-def decode_id_cursor(token: str) -> int | None:
-    token = (token or "").strip()
-    if not token or len(token) > 128:
-        return None
-    try:
-        padded = token + "=" * (-len(token) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(payload, dict):
         return None
     row_id = payload.get("i")
-    if not isinstance(row_id, int) or isinstance(row_id, bool):
+    if not isinstance(row_id, int) or isinstance(row_id, bool) or not 0 <= row_id < 2**63:
         return None
-    return row_id
+    return payload
+
+
+def encode_event_cursor(sort: str, direction: str, row: dict[str, Any]) -> str:
+    """Opaque cursor pointing at one row for the given sort order."""
+    return _encode_cursor({"s": sort, "d": direction, "k": _cursor_key(sort, row), "i": int(row["id"])})
+
+
+def decode_event_cursor(token: str, sort: str, direction: str) -> dict[str, Any] | None:
+    """Decode a cursor, or return None when it is malformed or for another sort."""
+    payload = _decode_cursor(token, MAX_CURSOR_LEN)
+    if payload is None or payload.get("s") != sort or payload.get("d") != direction:
+        return None
+    key = payload.get("k")
+    if not isinstance(key, str):
+        return None
+    try:
+        # An escaped unpaired surrogate decodes as JSON but cannot be bound.
+        key.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return {"key": key, "id": payload["i"]}
+
+
+def encode_id_cursor(row_id: int) -> str:
+    """Opaque row-id cursor for the IP timeline."""
+    return _encode_cursor({"i": int(row_id)})
+
+
+def decode_id_cursor(token: str) -> int | None:
+    payload = _decode_cursor(token, 128)
+    return payload["i"] if payload else None
 
 
 def query_events_page(
@@ -1563,28 +1577,6 @@ def query_events_page(
     return result, total, has_more
 
 
-def query_events(
-    filters: dict[str, str] | None = None,
-    limit: int = 25,
-    credentials_only: bool = False,
-    sort: str = "time",
-    direction: str = "desc",
-    cursor: dict[str, Any] | None = None,
-    backward: bool = False,
-) -> tuple[list[dict[str, Any]], int]:
-    """Filtered events and total matched count, without the more flag."""
-    rows, total, _ = query_events_page(
-        filters,
-        limit=limit,
-        credentials_only=credentials_only,
-        sort=sort,
-        direction=direction,
-        cursor=cursor,
-        backward=backward,
-    )
-    return rows, total
-
-
 def _csv_safe(value: Any) -> Any:
     """Neutralise spreadsheet formula injection in attacker-supplied text."""
     if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
@@ -1622,10 +1614,6 @@ def iter_events_csv(
         conn.close()
     if buf.tell():
         yield buf.getvalue()
-
-
-def events_csv() -> str:
-    return "".join(iter_events_csv())
 
 
 # Deletion helpers -----------------------------------------------------------
@@ -1813,6 +1801,20 @@ def database_size_bytes() -> int:
     return total
 
 
+def page_usage_bytes() -> tuple[int, int]:
+    """Bytes holding data, and bytes SQLite will reuse before growing the file.
+
+    Deleting rows only moves their pages from the first figure to the second;
+    the file itself never shrinks without VACUUM.
+    """
+    conn = _connect()
+    page_size, pages, free = (
+        int(conn.execute(f"PRAGMA {name}").fetchone()[0])
+        for name in ("page_size", "page_count", "freelist_count")
+    )
+    return (pages - free) * page_size, free * page_size
+
+
 def disk_free_bytes() -> int:
     try:
         return shutil.disk_usage(config.DB_PATH.parent).free
@@ -1828,20 +1830,26 @@ def backup_to(destination: Path | str) -> Path:
     """
     dest = Path(destination)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp")
-    if tmp.exists():
-        tmp.unlink()
-    source = sqlite3.connect(config.DB_PATH)
-    target = sqlite3.connect(tmp)
-    try:
-        source.backup(target)
-        target.commit()
-    finally:
-        target.close()
-        source.close()
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, dest)
+    _copy_database(config.DB_PATH, dest, dest.with_name(dest.name + ".tmp"))
     return dest
+
+
+def _copy_database(source: Path, dest: Path, tmp: Path) -> None:
+    """Copy a database, including its write-ahead log, over ``dest`` in one step.
+
+    ``tmp`` must be on the same filesystem as ``dest``; it is always removed.
+    """
+    tmp.unlink(missing_ok=True)
+    try:
+        _create_private(tmp)
+        with (
+            contextlib.closing(sqlite3.connect(source)) as src,
+            contextlib.closing(sqlite3.connect(tmp)) as target,
+        ):
+            src.backup(target)
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def _validate_backup(path: Path) -> None:
@@ -1882,22 +1890,22 @@ def restore_from(source: Path | str) -> None:
     if src.resolve() == config.DB_PATH.resolve():
         raise ValueError("source and destination are the same file")
     _validate_backup(src)
-    current = _local.__dict__.pop("conn", None)
-    if current is not None:
-        current.close()
-    for suffix in ("-wal", "-shm"):
-        Path(str(config.DB_PATH) + suffix).unlink(missing_ok=True)
-    # Copy beside the live file first so an interrupted copy never leaves a
-    # truncated database in place.
-    tmp = Path(str(config.DB_PATH) + ".restore.tmp")
+    # Build the replacement beside the live file first: until that copy is
+    # complete, a full disk or an interrupted run must leave the live database
+    # and its write-ahead log exactly as they were.
+    replacement = Path(str(config.DB_PATH) + ".restore")
+    _copy_database(src, replacement, Path(str(replacement) + ".tmp"))
     try:
-        shutil.copy2(src, tmp)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, config.DB_PATH)
+        current = _local.__dict__.pop("conn", None)
+        if current is not None:
+            current.close()
+        for suffix in ("-wal", "-shm"):
+            Path(str(config.DB_PATH) + suffix).unlink(missing_ok=True)
+        os.replace(replacement, config.DB_PATH)
         # Any other thread's cached handle still points at the replaced file.
         _generation += 1
     finally:
-        tmp.unlink(missing_ok=True)
+        replacement.unlink(missing_ok=True)
 
 
 def prune_backups(directory: Path | str, keep: int, prefix: str = "honeypot-") -> list[Path]:
@@ -1941,7 +1949,7 @@ def vacuum() -> None:
 
 
 def integrity_check() -> str:
-    """Run SQLite's quick integrity check; 'ok' means the file is healthy."""
+    """Run SQLite's integrity check; 'ok' means the file is healthy."""
     row = _connect().execute("PRAGMA integrity_check").fetchone()
     return str(row[0]) if row else "unknown"
 

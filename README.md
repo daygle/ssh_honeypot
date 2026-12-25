@@ -175,8 +175,8 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `PASSWORD_MIN_LENGTH` | `12` | Default minimum dashboard admin password length at setup and on change (clamped to 8–128); the Security section of Settings can override it and saves the value in the database |
 | `RETENTION_AUTO_PURGE` | `1` | Enforce the retention window and disk guard in the background (upgraded databases default to a 0-day window until configured) |
 | `RETENTION_CHECK_MINUTES` | `60` | Background retention interval |
-| `DB_MAX_MB` | `1024` | Delete oldest events above this database size (0 disables) |
-| `MIN_FREE_MB` | `256` | Delete oldest events when free disk drops below this (0 disables) |
+| `DB_MAX_MB` | `1024` | Delete oldest events while the data in the database exceeds this (0 disables) |
+| `MIN_FREE_MB` | `256` | Delete oldest events when free disk plus reusable database space drops below this (0 disables) |
 | `EVENT_QUEUE_SIZE` | `10000` | Bounded DB write queue; excess events are dropped and counted |
 | `HONEYPOT_MAX_CONNECTIONS` | `256` | Concurrent connections accepted by the decoy |
 | `HONEYPOT_MAX_PER_IP` | `20` | Concurrent decoy connections per source IP |
@@ -209,9 +209,13 @@ every hour (`RETENTION_AUTO_PURGE=1`); tick **Keep every event** to disable age-
 purging and keep every event. Databases upgraded from an earlier version start
 with automatic retention off (window 0) so an upgrade never deletes existing
 history; set a window on the System page to opt in. While a window is
-set, the disk guard also deletes the oldest events when the database exceeds
+set, the disk guard also deletes the oldest events when the stored data exceeds
 `DB_MAX_MB` or free space falls below `MIN_FREE_MB`; with the window at 0 no
-automatic deletion runs at all. The dashboard's Purge now remains available for
+automatic deletion runs at all. Deleting events does not shrink the database
+file: SQLite reuses the freed space for new events, and the guard counts it as
+free. Use **System → Vacuum database** to return it to the disk. If something
+else fills the disk and deleting events could not free enough, the guard keeps
+the history and logs a warning. The dashboard's Purge now remains available for
 an immediate manual purge. Keep the
 site behind HTTPS when exposing it beyond a trusted network. Date/time format, timezone, and relative-time selections are
 saved in that browser's local storage and apply to dashboard displays only;
@@ -256,7 +260,7 @@ The raw `/ssh-blocklist.txt` endpoint retains its existing behavior.
   salted PBKDF2 hash and revokes every session, so a copied cookie stops working
   as soon as the password rotates. Installs that use `WEB_ADMIN_USER` and
   `WEB_ADMIN_PASS` are told to change those instead, since there is no stored
-  account to rotate. **Minimum password length** sets how many characters the
+  account to rotate; those installs end every session when the app restarts. **Minimum password length** sets how many characters the
   admin password needs at first-run setup and on change (8 to 128). The value is
   saved in the database like the retention window, and `PASSWORD_MIN_LENGTH` is
   the default until one is saved. **Save length** applies it at once to the
@@ -322,22 +326,30 @@ maintenance CLI, run on the Docker host:
 returns every address ever seen, or the threshold-filtered list with
 `?min_events=5&window_hours=24`. Add `?format=fail2ban`, `iptables`, `nftables`
 or `json` for those formats; fail2ban and firewall formats merge adjacent
-addresses into CIDR ranges. Allowlisted addresses and subnet blocks are left
-out of the feed and exports. Restrict it at the reverse proxy if you do not
+addresses into CIDR ranges, so an nftables set needs `flags interval`. Subnet
+blocks are included; allowlisted addresses, and any subnet block that overlaps
+one, are left out. Restrict it at the reverse proxy if you do not
 want it public. The list holds only addresses that already reached the host.
 
 Only globally routable IPv4 addresses are emitted. Invalid rows, IPv6 and
 private, loopback or documentation ranges are dropped before rendering, so a
-feed cannot lock you out of your own host; `--include-reserved` overrides this
+feed cannot lock you out of your own host. A subnet block that contains such a
+range (`192.0.0.0/8` contains `192.168.0.0/16`) is refused; `--include-reserved` overrides this
 for lab use.
 
 To apply it with nftables on the Docker host:
 
 ```bash
 sudo nft add table inet filter      # only if you do not already have one
-sudo nft add set inet filter daygle_blocklist '{ type ipv4_addr; }'
+sudo nft add set inet filter daygle_blocklist '{ type ipv4_addr; flags interval; auto-merge; }'
 sudo nft add rule inet filter input ip saddr @daygle_blocklist drop
 ```
+
+Sets created before subnet blocks were supported lack `flags interval;
+auto-merge;`. The sync script keeps filling them with single addresses and
+reports each subnet it skips. To upgrade, delete the `drop` rule and the set
+(`sudo nft -a list chain inet filter input` shows the rule's handle), then run
+the commands above.
 
 Then install the refresh job, which rebuilds the set every five minutes. Run this from the checkout: the `sed` rewrites the unit's `COMPOSE_DIR` and `ExecStart` to `$HOME/ssh_honeypot`, so change that path if you cloned somewhere else.
 
@@ -416,7 +428,8 @@ Backups use SQLite's online backup API and are safe while the app runs.
 directory, keeping the newest N (default keeps everything; set `BACKUP_KEEP` to
 change that). `restore` checks the source's SQLite integrity and honeypot tables
 before replacing the live database, copies beside it and renames into place, and
-re-applies pending migrations afterwards. Stop the container before `restore`
+re-applies pending migrations afterwards. It also ends every dashboard session,
+because the backup may hold ones that were since signed out. Stop the container before `restore`
 so no other connection is holding the old file.
 
 A cron job keeps backups current, for example every six hours:

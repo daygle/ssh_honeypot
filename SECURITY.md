@@ -46,9 +46,9 @@ intentional:
 - Recorded usernames and passwords are attacker guesses. Treat exports as
   sensitive data. Set `STORE_CREDENTIALS=0` to keep only usernames and
   connection metadata; credential details are then stored as `[redacted]`.
-- The dashboard throttles failed sign-ins and Basic-auth attempts per source IP
-  and caches successful Basic headers briefly. `TRUSTED_PROXIES` must list your
-  reverse proxy, otherwise every request appears to come from the proxy address.
+- The dashboard throttles failed sign-ins, Basic-auth attempts and wrong current
+  passwords on a password change per source IP, and caches successful Basic headers
+  briefly. `TRUSTED_PROXIES` must list your reverse proxy, otherwise every request appears to come from the proxy address.
 - Session cookies hold a random token; only its SHA-256 hash is stored in SQLite.
   Sessions expire after `SESSION_TTL_HOURS` (12 by default), signing out deletes
   the row, and the cookie is HttpOnly with `SameSite=Lax` (plus `Secure` when the
@@ -56,15 +56,15 @@ intentional:
   password, stores a new salted PBKDF2 hash and revokes every session, and
   "Sign out everywhere" deletes every session row, so both end a stolen cookie.
   An install that signs in with `WEB_ADMIN_USER`/`WEB_ADMIN_PASS` has no stored
-  account to rotate; those credentials must be changed in the environment.
+  account to rotate; those credentials must be changed in the environment, and
+  the restart that applies them ends every session.
 - Actions that change or delete data - retention window changes, "Purge now",
   "Delete All Records", password changes and "Sign out everywhere" from the
   dashboard, the hourly retention sweep (actor `retention`) and
   `maintenance purge`, `prune` and `restore` (actor `cli:<user>`) - are appended
-  to the `admin_actions` table with the acting username. The newest five are
-  shown in the settings drawer's Server group so missing events can be attributed
-  to an admin, a cron job or the background retention check. The table is
-  capped at its newest 500 rows on every write, and again by the background
+  to the `admin_actions` table with the acting username. The newest 50 are
+  shown in the System audit log so missing events can be attributed to an admin,
+  a cron job or the background retention check. The table is capped at its newest 500 rows on every write, and again by the background
   check, so the audit trail cannot fill the database even with event retention
   switched off.
 - `/healthz`, `/readyz`, `/status.json` and `/metrics` are unauthenticated and
@@ -73,8 +73,8 @@ intentional:
 - All clients need the one-time setup token by default. Enter it into the
   setup form over a secure connection. URLs can appear in browser history
   and access logs. Keep tokenless enrollment and legacy public access disabled.
-  The token file at `DATA_DIR/setup_token` has mode 0600. The token expires
-  after `SETUP_TOKEN_TTL_MINUTES` and is removed on successful setup.
+  The token file at `DATA_DIR/setup_token`, the database and its backups have
+  mode 0600. The token expires after `SETUP_TOKEN_TTL_MINUTES` and is removed on successful setup.
 - `maintenance.py blocklist` (the firewall path, driven by
   `deploy/blocklist-sync.sh`) and the public `/ssh-blocklist.txt` feed
   parse addresses with Python's `ipaddress` and emit only globally routable IPv4, so

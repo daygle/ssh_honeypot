@@ -83,6 +83,8 @@ def _cmd_restore(args: argparse.Namespace) -> int:
         return 2
     # Bring an older backup up to the current schema before serving it.
     db.init_db()
+    # The backup may hold sessions that were signed out after it was taken.
+    db.delete_all_admin_sessions()
     # The restored file brings its own audit log, so the row saying this swap
     # happened has to be written afterwards, into the new database.
     db.record_admin_action(

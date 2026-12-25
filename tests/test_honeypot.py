@@ -34,7 +34,7 @@ async def _scenario():
             )
         await asyncio.sleep(0.2)
     finally:
-        await honeypot.stop(acceptor)
+        await honeypot.stop()
 
     assert db.wait_for_pending(5), "queued event writes did not drain"
     summary = db.get_summary()

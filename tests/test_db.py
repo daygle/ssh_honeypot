@@ -55,7 +55,7 @@ def test_blocklist_text_lists_unique_ips_one_per_line():
 def test_events_csv_export():
     db.record_event("connect", "203.0.113.9", 2222, client_version="SSH-2.0-test")
 
-    csv_text = db.events_csv()
+    csv_text = "".join(db.iter_events_csv())
     lines = csv_text.strip().splitlines()
 
     assert lines[0] == "timestamp_utc,ip,ip_port,event,username,detail,client_version"
@@ -77,7 +77,7 @@ def test_events_csv_neutralises_formula_injection():
     db.record_event("password", "203.0.113.9", username="=HYPERLINK(\"http://x\")", detail="+1-2", client_version="@SUM")
     db.record_event("password", "203.0.113.9", username="root", detail="-")
 
-    lines = db.events_csv().splitlines()
+    lines = "".join(db.iter_events_csv()).splitlines()
 
     assert "'=HYPERLINK" in lines[1]
     assert ",'+1-2," in lines[1]
@@ -133,20 +133,20 @@ def test_query_events_pages_with_row_id_cursors_instead_of_offsets():
         for i in range(5)
     ]
 
-    first, total = db.query_events(limit=2)
+    first, total, _more = db.query_events_page(limit=2)
     assert total == 5
     assert [row["id"] for row in first] == [ids[4], ids[3]]
 
     cursor = db.decode_event_cursor(
         db.encode_event_cursor("time", "desc", first[-1]), "time", "desc"
     )
-    second, _ = db.query_events(limit=2, cursor=cursor)
+    second, _, _more = db.query_events_page(limit=2, cursor=cursor)
     assert [row["id"] for row in second] == [ids[2], ids[1]]
 
     prev = db.decode_event_cursor(
         db.encode_event_cursor("time", "desc", second[0]), "time", "desc"
     )
-    back, _ = db.query_events(limit=2, cursor=prev, backward=True)
+    back, _, _more = db.query_events_page(limit=2, cursor=prev, backward=True)
     assert [row["id"] for row in back] == [ids[4], ids[3]]
 
     assert db.decode_event_cursor("not-a-cursor", "time", "desc") is None
@@ -159,19 +159,19 @@ def test_query_events_sorts_by_ip_and_username_with_cursors():
     db.record_event("password", "10.0.0.1", username="amy", detail="b")
     db.record_event("password", "10.0.0.2", username=None, detail="c")
 
-    by_ip, _ = db.query_events(sort="ip", direction="asc")
+    by_ip, _, _more = db.query_events_page(sort="ip", direction="asc")
     assert [row["ip"] for row in by_ip] == ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
 
-    by_user, _ = db.query_events(sort="username", direction="desc")
+    by_user, _, _more = db.query_events_page(sort="username", direction="desc")
     assert [row["username"] for row in by_user] == ["zed", "amy", None]
 
     # A cursor on the last non-NULL username still reaches the NULL row.
-    first, _ = db.query_events(sort="username", direction="asc", limit=2)
+    first, _, _more = db.query_events_page(sort="username", direction="asc", limit=2)
     assert [row["username"] for row in first] == [None, "amy"]
     cursor = db.decode_event_cursor(
         db.encode_event_cursor("username", "asc", first[-1]), "username", "asc"
     )
-    second, _ = db.query_events(
+    second, _, _more = db.query_events_page(
         sort="username", direction="asc", limit=2, cursor=cursor
     )
     assert [row["username"] for row in second] == ["zed"]
@@ -268,7 +268,7 @@ def test_empty_database_summary():
     assert summary["last_seen"] is None
     assert summary["last_event"] is None
     assert db.blocklist_text() == ""
-    assert db.events_csv().strip() == "timestamp_utc,ip,ip_port,event,username,detail,client_version"
+    assert "".join(db.iter_events_csv()).strip() == "timestamp_utc,ip,ip_port,event,username,detail,client_version"
 
 
 def test_init_db_marks_existing_events_database_as_legacy_setup_complete():
