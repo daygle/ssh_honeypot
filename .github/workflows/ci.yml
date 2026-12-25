@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -11,7 +12,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never interrupt a push to main or a tag: that run also publishes the image.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tests:
@@ -23,10 +25,10 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set Up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -53,10 +55,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set Up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
           cache: pip
@@ -79,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Validate Compose File
         run: docker compose config --quiet
@@ -87,9 +89,25 @@ jobs:
       - name: Build Image
         run: docker build --tag daygle-ssh-honeypot:ci .
 
+      # Only a critical vulnerability with a released fix fails the build. Others
+      # are listed in the log. The image is read from a file so that the scanner
+      # does not need the Docker socket.
+      - name: Scan Image
+        env:
+          GRYPE: anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77
+        run: |
+          docker save --output "$RUNNER_TEMP/image.tar" daygle-ssh-honeypot:ci
+          docker run --rm --volume "$RUNNER_TEMP/image.tar:/image.tar:ro" "$GRYPE" \
+            docker-archive:/image.tar --only-fixed --fail-on critical
+
+      # Same restrictions as docker-compose.yml.
       - name: Smoke Test Container
         run: |
-          docker run --detach --name smoke --publish 8080:8080 daygle-ssh-honeypot:ci
+          docker run --detach --name smoke --publish 8080:8080 --publish 2222:22 \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --read-only --tmpfs /tmp:size=64m \
+            --memory 512m --cpus 1.0 --pids-limit 256 \
+            daygle-ssh-honeypot:ci
           for i in $(seq 1 20); do
             if curl --fail --silent http://127.0.0.1:8080/healthz > /dev/null; then break; fi
             sleep 2
@@ -111,6 +129,13 @@ jobs:
           # The blocklist feed is public: no credentials are sent here.
           curl --fail --silent http://127.0.0.1:8080/ssh-blocklist.txt > /dev/null
 
+          # The decoy answers on port 22 without any added capability.
+          ssh-keyscan -T 10 -p 2222 127.0.0.1 | grep --quiet ssh-ed25519
+          # Both of these write a full copy of the database.
+          curl --fail --silent --user admin:adminadminadmin1 --output "$RUNNER_TEMP/backup.db" http://127.0.0.1:8080/api/backup
+          test "$(sqlite3 "$RUNNER_TEMP/backup.db" 'PRAGMA integrity_check')" = ok
+          docker exec smoke python -m app.maintenance vacuum
+
       - name: Container Logs
         if: always()
         run: docker logs smoke
@@ -118,3 +143,44 @@ jobs:
       - name: Cleanup
         if: always()
         run: docker rm --force smoke
+
+  publish:
+    name: Publish to GHCR
+    # Every check above must pass before an image is published.
+    needs: [tests, quality, docker]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Log In to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image Metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and Push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: true
+          sbom: true

@@ -20,13 +20,13 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, BinaryIO
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.responses import (
-    FileResponse,
     HTMLResponse,
     JSONResponse,
     PlainTextResponse,
@@ -34,7 +34,6 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from starlette.background import BackgroundTask
 
 from . import blocklist as blocklist_feed
 from . import config, db, honeypot, metrics
@@ -688,6 +687,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     db.init_db()
+    for leftover in config.DB_PATH.parent.glob(f"{_BACKUP_DOWNLOAD_PREFIX}*"):
+        # Only present if the app was killed while copying the database.
+        leftover.unlink(missing_ok=True)
     if config.WEB_ADMIN_USER and config.WEB_ADMIN_PASS:
         # These credentials only change with a restart, so ending sessions here
         # makes rotating them lock out a copied cookie, as a password change does.
@@ -1868,30 +1870,59 @@ async def _update_honeypot_settings(request: Request, data: dict[str, Any]) -> A
     return {"ok": True, **saved, "enabled": config.HONEYPOT_ENABLED}
 
 
+# Backup downloads are copied beside the database: in the container /tmp is held
+# in memory, so a large copy there could exceed the container's memory limit.
+_BACKUP_DOWNLOAD_PREFIX = ".backup-download-"
+
+
+class _OpenFileResponse(StreamingResponse):
+    """Send an open file and close it, also when the client disconnects."""
+
+    def __init__(self, file: BinaryIO, **kwargs: Any) -> None:
+        super().__init__(iter(partial(file.read, 1024 * 1024), b""), **kwargs)
+        self._file = file
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._file.close()
+
+
 @app.get("/api/backup")
 def admin_download_backup(request: Request) -> Any:
     """Admin-only: download a consistent SQLite backup file."""
     denied = _admin_guard(request)
     if denied:
         return denied
-    fd, path = tempfile.mkstemp(prefix="daygle-backup-", suffix=".db")
+    # The disk guard must not mistake the temporary copy for a full disk and
+    # delete events to make room for it.
+    reserve = config.MIN_FREE_MB * 1024 * 1024 if db.retention_days() > 0 else 0
+    if db.disk_free_bytes() < sum(db.page_usage_bytes()) + reserve:
+        return json_error(507, "not enough free disk space for a temporary copy of the database")
+    fd, path = tempfile.mkstemp(prefix=_BACKUP_DOWNLOAD_PREFIX, suffix=".db", dir=config.DB_PATH.parent)
     os.close(fd)
     dest = Path(path)
     try:
         db.backup_to(dest)
+        copy = dest.open("rb")
     except Exception:
-        dest.unlink(missing_ok=True)
         log.exception("could not create backup download")
         return json_error(500, "could not create backup")
-    db.record_admin_action(
-        _actor(request), "downloaded_backup", f"{dest.stat().st_size} bytes"
-    )
+    finally:
+        # The open file stays readable, and its space is freed once it is
+        # closed, even if the client disconnects halfway.
+        dest.unlink(missing_ok=True)
+    size = os.fstat(copy.fileno()).st_size
+    db.record_admin_action(_actor(request), "downloaded_backup", f"{size} bytes")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    return FileResponse(
-        dest,
+    return _OpenFileResponse(
+        copy,
         media_type="application/octet-stream",
-        filename=f"honeypot-backup-{stamp}.db",
-        background=BackgroundTask(lambda: dest.unlink(missing_ok=True)),
+        headers={
+            "Content-Length": str(size),
+            "Content-Disposition": f'attachment; filename="honeypot-backup-{stamp}.db"',
+        },
     )
 
 

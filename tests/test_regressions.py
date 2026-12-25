@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import ClientDisconnect
 
 from app import blocklist, config, db, honeypot, maintenance, web
 
@@ -126,6 +128,54 @@ def test_failed_backup_leaves_no_partial_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         db.backup_to(tmp_path / "copy.db")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_backup_download_leaves_no_copy_behind(client):
+    response = client.get("/api/backup")
+    assert response.status_code == 200
+    assert int(response.headers["content-length"]) == len(response.content)
+    assert not list(config.DB_PATH.parent.glob(".backup-download-*"))
+
+
+def test_aborted_backup_download_closes_the_copy(tmp_path):
+    path = tmp_path / "copy.db"
+    path.write_bytes(b"x")
+    copy = path.open("rb")
+
+    async def disconnected(message):
+        raise OSError("client disconnected")
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def scenario():
+        with contextlib.suppress(ClientDisconnect):
+            await web._OpenFileResponse(copy)(
+                {"type": "http", "asgi": {"spec_version": "2.4"}}, receive, disconnected
+            )
+
+    asyncio.run(scenario())
+    assert copy.closed
+
+
+def test_backup_download_does_not_push_the_disk_guard_into_deleting(client, monkeypatch):
+    used = sum(db.page_usage_bytes())
+    monkeypatch.setattr(config, "MIN_FREE_MB", 1)
+    monkeypatch.setattr(db, "disk_free_bytes", lambda: used + 2**20 - 1)
+    db.set_retention_days(30)
+    assert client.get("/api/backup").status_code == 507
+
+    # Without a retention window the guard never deletes, so only the copy must fit.
+    db.set_retention_days(0)
+    assert client.get("/api/backup").status_code == 200
+
+
+def test_startup_removes_an_interrupted_backup_download(monkeypatch):
+    leftover = config.DB_PATH.parent / ".backup-download-abc.db.tmp"
+    leftover.write_bytes(b"partial")
+    monkeypatch.setattr(config, "HONEYPOT_ENABLED", False)
+    with TestClient(web.app):
+        assert not leftover.exists()
 
 
 def test_failed_restore_leaves_the_live_write_ahead_log(tmp_path, monkeypatch):
