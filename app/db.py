@@ -1944,6 +1944,9 @@ def vacuum() -> None:
     conn = _open()
     try:
         conn.execute("VACUUM")
+        # The rebuilt database went through the write-ahead log, which keeps
+        # that size until it is truncated.
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     finally:
         conn.close()
 

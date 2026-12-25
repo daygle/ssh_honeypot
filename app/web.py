@@ -611,6 +611,12 @@ FORM_CSP = (
 )
 
 
+# Held while free disk space is judged and while a copy of the database is being
+# written. Otherwise two downloads could claim the same free space, or the disk
+# guard could take a temporary copy for a full disk and delete events.
+_disk_copy_lock = threading.Lock()
+
+
 def _enforce_disk_guard() -> int:
     """Delete the oldest events until the size and free-space limits hold.
 
@@ -622,22 +628,23 @@ def _enforce_disk_guard() -> int:
     max_bytes = config.DB_MAX_MB * 1024 * 1024
     min_free = config.MIN_FREE_MB * 1024 * 1024
     removed = 0
-    while removed < 100_000:
-        used, reusable = db.page_usage_bytes()
-        available = db.disk_free_bytes() + reusable
-        too_big = bool(max_bytes and used > max_bytes)
-        too_little_free = bool(min_free and available < min_free)
-        if too_little_free and available + used < min_free:
-            # Something else filled the disk: no deletion here could free enough.
-            too_little_free = False
-            if not too_big:
-                log.warning("free disk is below MIN_FREE_MB and deleting events cannot fix it")
-        if not (too_big or too_little_free):
-            break
-        deleted = db.delete_oldest_events(1000)
-        if not deleted:
-            break
-        removed += deleted
+    with _disk_copy_lock:
+        while removed < 100_000:
+            used, reusable = db.page_usage_bytes()
+            available = db.disk_free_bytes() + reusable
+            too_big = bool(max_bytes and used > max_bytes)
+            too_little_free = bool(min_free and available < min_free)
+            if too_little_free and available + used < min_free:
+                # Something else filled the disk: no deletion here could free enough.
+                too_little_free = False
+                if not too_big:
+                    log.warning("free disk is below MIN_FREE_MB and deleting events cannot fix it")
+            if not (too_big or too_little_free):
+                break
+            deleted = db.delete_oldest_events(1000)
+            if not deleted:
+                break
+            removed += deleted
     return removed
 
 
@@ -1895,24 +1902,27 @@ def admin_download_backup(request: Request) -> Any:
     denied = _admin_guard(request)
     if denied:
         return denied
-    # The disk guard must not mistake the temporary copy for a full disk and
-    # delete events to make room for it.
-    reserve = config.MIN_FREE_MB * 1024 * 1024 if db.retention_days() > 0 else 0
-    if db.disk_free_bytes() < sum(db.page_usage_bytes()) + reserve:
-        return json_error(507, "not enough free disk space for a temporary copy of the database")
-    fd, path = tempfile.mkstemp(prefix=_BACKUP_DOWNLOAD_PREFIX, suffix=".db", dir=config.DB_PATH.parent)
-    os.close(fd)
-    dest = Path(path)
-    try:
-        db.backup_to(dest)
-        copy = dest.open("rb")
-    except Exception:
-        log.exception("could not create backup download")
-        return json_error(500, "could not create backup")
-    finally:
-        # The open file stays readable, and its space is freed once it is
-        # closed, even if the client disconnects halfway.
-        dest.unlink(missing_ok=True)
+    with _disk_copy_lock:
+        # Leave MIN_FREE_MB untouched while the copy is being sent, or the disk
+        # guard would delete events to make room for it.
+        reserve = config.MIN_FREE_MB * 1024 * 1024 if db.retention_days() > 0 else 0
+        if db.disk_free_bytes() < sum(db.page_usage_bytes()) + reserve:
+            return json_error(507, "not enough free disk space for a temporary copy of the database")
+        fd, path = tempfile.mkstemp(
+            prefix=_BACKUP_DOWNLOAD_PREFIX, suffix=".db", dir=config.DB_PATH.parent
+        )
+        os.close(fd)
+        dest = Path(path)
+        try:
+            db.backup_to(dest)
+            copy = dest.open("rb")
+        except Exception:
+            log.exception("could not create backup download")
+            return json_error(500, "could not create backup")
+        finally:
+            # The open file stays readable, and its space is freed once it is
+            # closed, even if the client disconnects halfway.
+            dest.unlink(missing_ok=True)
     size = os.fstat(copy.fileno()).st_size
     db.record_admin_action(_actor(request), "downloaded_backup", f"{size} bytes")
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -1942,7 +1952,8 @@ def admin_vacuum(request: Request) -> Any:
         return denied
     before = db.database_size_bytes()
     try:
-        db.vacuum()
+        with _disk_copy_lock:
+            db.vacuum()
     except Exception:
         log.exception("vacuum failed")
         return json_error(500, "could not vacuum the database")

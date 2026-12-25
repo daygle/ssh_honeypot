@@ -105,7 +105,7 @@ jobs:
         run: |
           docker run --detach --name smoke --publish 8080:8080 --publish 2222:22 \
             --cap-drop ALL --security-opt no-new-privileges:true \
-            --read-only --tmpfs /tmp:size=64m \
+            --read-only --tmpfs /tmp:size=64m --volume smoke-data:/data \
             --memory 512m --cpus 1.0 --pids-limit 256 \
             daygle-ssh-honeypot:ci
           for i in $(seq 1 20); do
@@ -130,10 +130,10 @@ jobs:
           curl --fail --silent http://127.0.0.1:8080/ssh-blocklist.txt > /dev/null
 
           # The decoy answers on port 22 without any added capability.
-          ssh-keyscan -T 10 -p 2222 127.0.0.1 | grep --quiet ssh-ed25519
+          timeout 10 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222; head -c 8 <&3' | grep --quiet SSH-2.0-
           # Both of these write a full copy of the database.
           curl --fail --silent --user admin:adminadminadmin1 --output "$RUNNER_TEMP/backup.db" http://127.0.0.1:8080/api/backup
-          test "$(sqlite3 "$RUNNER_TEMP/backup.db" 'PRAGMA integrity_check')" = ok
+          python3 -c 'import sqlite3, sys; assert sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone() == ("ok",)' "$RUNNER_TEMP/backup.db"
           docker exec smoke python -m app.maintenance vacuum
 
       - name: Container Logs
@@ -142,7 +142,7 @@ jobs:
 
       - name: Cleanup
         if: always()
-        run: docker rm --force smoke
+        run: docker rm --force smoke && docker volume rm --force smoke-data
 
   publish:
     name: Publish to GHCR
