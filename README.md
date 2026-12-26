@@ -255,7 +255,8 @@ set, the disk guard also deletes the oldest events when the stored data exceeds
 `DB_MAX_MB` or free space falls below `MIN_FREE_MB`; with the window at 0 no
 automatic deletion runs at all. Deleting events does not shrink the database
 file: SQLite reuses the freed space for new events, and the guard counts it as
-free. Use **System → Vacuum database** to return it to the disk. If something
+free. Large deletions run in small batches so attackers are still recorded
+meanwhile; millions of events can take a few minutes. Use **System → Vacuum database** to return it to the disk. If something
 else fills the disk and deleting events could not free enough, the guard keeps
 the history and logs a warning. The dashboard's Purge now remains available for
 an immediate manual purge. Keep the

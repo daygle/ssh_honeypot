@@ -856,7 +856,7 @@ def test_live_refresh_updates_activity_pager_when_total_grows(dashboard):
                 data["events_total"] = 26
                 route.fulfill(response=resp, body=json.dumps(data))
 
-            page.route("**/api/stats", bump_stats)
+            page.route("**/api/recent", bump_stats)
             page.goto(dashboard + "/activity", wait_until="load")
             pager = page.locator("#activity-pager")
             pager.locator('a:has-text("Older")').wait_for(timeout=5000)
@@ -873,8 +873,8 @@ def test_live_refresh_updates_activity_pager_when_total_grows(dashboard):
                 resp = route.fetch()
                 route.fulfill(response=resp, body=json.dumps({**resp.json(), "events_total": 3}))
 
-            page.unroute("**/api/stats", bump_stats)
-            page.route("**/api/stats", shrink_stats)
+            page.unroute("**/api/recent", bump_stats)
+            page.route("**/api/recent", shrink_stats)
             page.reload(wait_until="load")
             page.wait_for_selector("#activity-pager", state="hidden")
             assert "3 events" in page.locator("#activity-hint").inner_text()
@@ -1442,20 +1442,23 @@ def test_live_table_survives_failed_and_repeated_refreshes(dashboard):
             rows = page.locator("#recent-body .bulk-check")
 
             # A failing stats request must leave the server-rendered rows alone.
-            page.route("**/api/stats", lambda route: route.fulfill(status=500, body="{}"))
-            for path, marker in (("/activity", "#recent-body"), ("/feed", "#feed-list")):
+            for path, marker, url in (
+                ("/activity", "#recent-body", "**/api/recent"),
+                ("/feed", "#feed-list", "**/api/stats"),
+            ):
+                page.route(url, lambda route: route.fulfill(status=500, body="{}"))
                 page.goto(dashboard + path, wait_until="load")
                 page.wait_for_selector("#pill.stale")
                 assert "8.8.4.80" in page.locator(marker).inner_text()
-            page.unroute("**/api/stats")
+                page.unroute(url)
 
             # A refresh keeps the ticked row.
-            with page.expect_response("**/api/stats"):
+            with page.expect_response("**/api/recent"):
                 page.goto(dashboard + "/activity", wait_until="load")
             page.wait_for_selector("#pill:not(.stale)")
             rows.first.check()
             ticked = rows.first.get_attribute("value")
-            with page.expect_response("**/api/stats"):
+            with page.expect_response("**/api/recent"):
                 page.evaluate("refresh()")
             page.wait_for_selector("#bulk-bar:not([hidden])")
             assert page.locator(f'#recent-body .bulk-check[value="{ticked}"]').is_checked()
@@ -1476,4 +1479,54 @@ def test_live_table_survives_failed_and_repeated_refreshes(dashboard):
             page.wait_for_selector("#purge-all:not([disabled])")
         finally:
             context.close()
+            browser.close()
+
+
+def test_only_pages_with_figures_request_them_and_never_twice_at_once(dashboard):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        try:
+            page = browser.new_page()
+            _sign_in(page, dashboard)
+            page.wait_for_load_state("networkidle")
+            for path, url in (
+                ("/", "/api/stats"),
+                ("/feed", "/api/stats"),
+                ("/activity", "/api/recent"),
+                ("/activity?username=root", "/api/honeypot-settings"),
+                ("/settings", "/api/honeypot-settings"),
+            ):
+                seen: list[str] = []
+
+                def record(request, seen=seen):
+                    if "/api/" in request.url:
+                        seen.append(request.url.removeprefix(dashboard))
+
+                page.on("request", record)
+                page.goto(dashboard + path, wait_until="networkidle")
+                page.remove_listener("request", record)
+                assert seen == [url], path
+
+            page.goto(dashboard + "/", wait_until="networkidle")
+            most = page.evaluate(
+                """async () => {
+                    const real = window.fetch;
+                    let open = 0, most = 0, calls = 0;
+                    window.fetch = async (...args) => {
+                        calls += 1; open += 1; most = Math.max(most, open);
+                        await new Promise((done) => setTimeout(done, 50));
+                        try { return await real(...args); } finally { open -= 1; }
+                    };
+                    const running = refresh();
+                    poll();
+                    await Promise.all([running, refresh(), refresh()]);
+                    window.fetch = real;
+                    return [most, calls];
+                }"""
+            )
+            # The poll was skipped; the two later refreshes waited for their turn.
+            assert most == [1, 3]
+        finally:
             browser.close()

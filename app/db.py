@@ -19,7 +19,8 @@ import secrets
 import shutil
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -299,6 +300,46 @@ _IP_AGGREGATE_SQL = """
     ORDER BY last_seen DESC
 """
 
+_IP_KEYS = ("ip", "connections", "auth_attempts", "first_seen", "last_seen")
+
+# The overview figures that need every event, from one pass over the table.
+# Reading it once per figure made the page several times slower.
+_SUMMARY_SQL = """
+    WITH per_ip AS (
+        SELECT ip,
+               SUM(event = 'connect') AS connections,
+               SUM(event IN ('password', 'pubkey')) AS auth_attempts,
+               COUNT(*) AS events,
+               MIN(ts) AS first_seen,
+               MAX(ts) AS last_seen
+        FROM events
+        GROUP BY ip
+    )
+    SELECT 'totals' AS part, NULL AS ip, SUM(connections) AS connections,
+           SUM(auth_attempts) AS auth_attempts, SUM(events) AS events,
+           MIN(first_seen) AS first_seen, MAX(last_seen) AS last_seen,
+           COUNT(*) AS ips, SUM(last_seen >= :cutoff) AS ips_24h
+    FROM per_ip
+    UNION ALL
+    SELECT * FROM (
+        SELECT 'top', *, NULL, NULL FROM per_ip
+        ORDER BY connections DESC, last_seen DESC LIMIT :top
+    )
+    UNION ALL
+    SELECT * FROM (
+        SELECT 'ips', *, NULL, NULL FROM per_ip
+        ORDER BY last_seen DESC LIMIT :ips
+    )
+"""
+
+# Large deletions run in batches that aim for this many seconds each, with a
+# pause in between. SQLite retries a locked write every 0.1 s, so the pause is
+# long enough for waiting event writes and sign-ins to get their turn.
+_BATCH_SECONDS = 0.5
+_BATCH_PAUSE = 0.12
+_BATCH_MIN = 500
+_BATCH_MAX = 20_000
+
 _local = threading.local()
 
 # Bumped whenever the database file is replaced underneath the process (a
@@ -356,6 +397,22 @@ _pending_lock = threading.Lock()
 _pending_count = 0
 _pending_zero = threading.Event()
 _pending_zero.set()
+_stopping = threading.Event()
+
+
+def _wait_for_lock(fn: Callable[..., Any], *args: Any) -> Any:
+    """Run a queued write, retrying for as long as the database is locked.
+
+    A vacuum or another process can hold the lock for longer than one attempt
+    waits. Newer events stay in the bounded queue meanwhile.
+    """
+    while True:
+        try:
+            return fn(*args)
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY or _stopping.is_set():
+                raise
+            log.warning("database is locked; %d event writes are waiting", pending_events())
 
 
 def _finish_write() -> None:
@@ -393,14 +450,7 @@ def _run_event_write(
     client_version: str | None,
 ) -> int:
     try:
-        return record_event(
-            event,
-            ip,
-            ip_port,
-            username=username,
-            detail=detail,
-            client_version=client_version,
-        )
+        return _wait_for_lock(record_event, event, ip, ip_port, username, detail, client_version)
     except Exception:
         log.exception("event write failed")
         raise
@@ -427,7 +477,7 @@ def submit_event(
 
 def _run_client_version_update(event_id: int, version: str) -> None:
     try:
-        set_client_version(event_id, version)
+        _wait_for_lock(set_client_version, event_id, version)
     except Exception:
         log.exception("client banner update failed")
     finally:
@@ -457,6 +507,7 @@ def pending_events() -> int:
 
 def shutdown_writer() -> None:
     """Drain and stop the event writer (process shutdown/tests)."""
+    _stopping.set()
     _writer.shutdown(wait=True)
 
 
@@ -859,26 +910,6 @@ def get_ip_rows(limit: int | None = None, offset: int = 0) -> list[dict[str, Any
     return _ip_rows(_connect(), limit=limit, offset=offset)
 
 
-def _top_ip_rows(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
-    return [
-        dict(r)
-        for r in conn.execute(
-            """
-            SELECT ip,
-                   SUM(event = 'connect') AS connections,
-                   SUM(event IN ('password', 'pubkey')) AS auth_attempts,
-                   MIN(ts) AS first_seen,
-                   MAX(ts) AS last_seen
-            FROM events
-            GROUP BY ip
-            ORDER BY connections DESC, last_seen DESC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-    ]
-
-
 def _hourly(conn: sqlite3.Connection, hours: int) -> list[dict[str, Any]]:
     now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     start = now - timedelta(hours=hours - 1)
@@ -899,6 +930,17 @@ def _hourly(conn: sqlite3.Connection, hours: int) -> list[dict[str, Any]]:
     return out
 
 
+def _recent_events(conn: sqlite3.Connection, limit: int) -> list[dict[str, Any]]:
+    return [dict(r) for r in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def get_recent(limit: int = 25) -> dict[str, Any]:
+    """Newest events and the event count, for the live Activity table."""
+    conn = _connect()
+    total = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    return {"recent": _recent_events(conn, limit), "events_total": total}
+
+
 def get_summary(
     recent_limit: int = 25,
     top_limit: int = 8,
@@ -913,28 +955,31 @@ def get_summary(
     limit = limit if limit > 0 else None
     cutoff = _fmt(datetime.now(UTC) - timedelta(hours=24))
     conn = _connect()
-    totals = conn.execute(
-        """
-        SELECT
-            SUM(event = 'connect') AS connections_total,
-            SUM(event = 'connect' AND ts >= :cutoff) AS connections_24h,
-            SUM(event IN ('password', 'pubkey')) AS auth_total,
-            SUM(event IN ('password', 'pubkey') AND ts >= :cutoff) AS auth_24h,
-            COUNT(*) AS events_total,
-            COUNT(DISTINCT ip) AS unique_ips,
-            COUNT(DISTINCT CASE WHEN ts >= :cutoff THEN ip END) AS unique_ips_24h,
-            MAX(ts) AS last_seen
-        FROM events
-        """,
-        {"cutoff": cutoff},
-    ).fetchone()
-    recent = [dict(r) for r in conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (recent_limit,))]
-    ips = _ip_rows(conn, limit=limit)
-    top_ips = _top_ip_rows(conn, top_limit)
+    totals: dict[str, Any] = {}
+    top_ips: list[dict[str, Any]] = []
+    ips: list[dict[str, Any]] = []
+    for row in conn.execute(_SUMMARY_SQL, {"cutoff": cutoff, "top": top_limit, "ips": limit or -1}):
+        if row["part"] == "totals":
+            totals = dict(row)
+        else:
+            (top_ips if row["part"] == "top" else ips).append({key: row[key] for key in _IP_KEYS})
+    connections_24h, auth_24h = (
+        conn.execute(
+            f"SELECT COUNT(*) FROM events WHERE event IN ({events}) AND ts >= ?", (cutoff,)  # nosec B608  # noqa: S608
+        ).fetchone()[0]
+        for events in ("'connect'", "'password', 'pubkey'")
+    )
+    recent = _recent_events(conn, recent_limit)
     hourly = _hourly(conn, 24)
-    counts = {k: totals[k] or 0 for k in
-              ("connections_total", "connections_24h", "auth_total", "auth_24h", "events_total",
-               "unique_ips", "unique_ips_24h")}
+    counts = {
+        "connections_total": totals["connections"] or 0,
+        "connections_24h": connections_24h,
+        "auth_total": totals["auth_attempts"] or 0,
+        "auth_24h": auth_24h,
+        "events_total": totals["events"] or 0,
+        "unique_ips": totals["ips"],
+        "unique_ips_24h": totals["ips_24h"] or 0,
+    }
     return {
         "generated_at": now_iso(),
         **counts,
@@ -1618,6 +1663,54 @@ def iter_events_csv(
 
 # Deletion helpers -----------------------------------------------------------
 
+def _truncate_log(conn: sqlite3.Connection, seconds: float = 0) -> bool:
+    """Empty the write-ahead log file, which otherwise keeps its largest size.
+
+    This fails while another connection is checkpointing or still reading older
+    rows, so it is retried for up to ``seconds``.
+    """
+    deadline = time.monotonic() + seconds
+    timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    # Waiting for a reader blocks writers, so keep each attempt short.
+    conn.execute("PRAGMA busy_timeout = 250")
+    try:
+        while conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(_BATCH_PAUSE)
+        return True
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {int(timeout)}")
+
+
+def _delete_in_batches(where: str, params: Sequence[Any]) -> int:
+    """Delete matching events without holding the write lock for long.
+
+    Each batch is its own transaction, so an interrupted run keeps its progress.
+    Emptying the log between batches stops it from outgrowing the database.
+    """
+    sql = f"DELETE FROM events WHERE id IN (SELECT id FROM events WHERE {where} LIMIT ?)"  # nosec B608  # noqa: S608
+    conn = _connect()
+    removed = 0
+    size = _BATCH_MIN
+    while True:
+        started = time.monotonic()
+        with conn:
+            deleted = conn.execute(sql, (*params, size)).rowcount
+        removed += deleted
+        if deleted < size:
+            if removed > _BATCH_MIN:
+                _truncate_log(conn, 5)
+            return removed
+        _truncate_log(conn)
+        took = time.monotonic() - started
+        if took < _BATCH_SECONDS / 2:
+            size = min(size * 2, _BATCH_MAX)
+        elif took > _BATCH_SECONDS:
+            size = max(size // 2, _BATCH_MIN)
+        time.sleep(_BATCH_PAUSE)
+
+
 def delete_event(event_id: int) -> bool:
     """Delete a single event by id. Returns True if a row was removed."""
     with _connect() as conn:
@@ -1647,19 +1740,21 @@ def delete_events_for_ips(ips: list[str]) -> int:
     """Delete all events whose source IP is in `ips`. Returns rows removed."""
     if not ips:
         return 0
-    placeholders = ", ".join("?" * len(ips))
-    with _connect() as conn:
-        cur = conn.execute(
-            f"DELETE FROM events WHERE ip IN ({placeholders})", ips  # nosec B608  # noqa: S608
-        )
-        return int(cur.rowcount)
+    return _delete_in_batches(f"ip IN ({', '.join('?' * len(ips))})", ips)
 
 
 def delete_all_events() -> int:
-    """Delete the complete event history. Returns rows removed."""
-    with _connect() as conn:
-        cur = conn.execute("DELETE FROM events")
-        return int(cur.rowcount)
+    """Delete the complete event history. Returns rows removed.
+
+    Without a WHERE clause SQLite drops whole pages, which is far quicker than
+    batches. New events wait in the queue until it is done.
+    """
+    conn = _connect()
+    with conn:
+        removed = int(conn.execute("DELETE FROM events").rowcount)
+    if removed > _BATCH_MIN:
+        _truncate_log(conn, 5)
+    return removed
 
 
 def delete_invalid_ip_events() -> int:
@@ -1669,22 +1764,15 @@ def delete_invalid_ip_events() -> int:
     many rows were removed. Used by the maintenance cleanup command for
     databases that predate migration 3 or had rows re-imported afterwards.
     """
-    removed = 0
-    with _connect() as conn:
-        for value in _invalid_ip_values(conn):
-            cur = conn.execute("DELETE FROM events WHERE ip = ?", (value,))
-            removed += int(cur.rowcount)
-    return removed
+    return sum(_delete_in_batches("ip = ?", (value,)) for value in _invalid_ip_values(_connect()))
 
 
 def delete_events_older_than(hours: int) -> int:
     """Delete events older than `hours` hours. Returns rows removed."""
     if hours <= 0:
         return 0
-    with _connect() as conn:
-        cutoff = (datetime.now(UTC) - timedelta(hours=hours)).strftime(TS_FORMAT)
-        cur = conn.execute("DELETE FROM events WHERE ts < ?", (cutoff,))
-        return int(cur.rowcount)
+    cutoff = (datetime.now(UTC) - timedelta(hours=hours)).strftime(TS_FORMAT)
+    return _delete_in_batches("ts < ?", (cutoff,))
 
 
 def count_events_older_than(hours: int) -> int:
@@ -1944,9 +2032,9 @@ def vacuum() -> None:
     conn = _open()
     try:
         conn.execute("VACUUM")
-        # The rebuilt database went through the write-ahead log, which keeps
-        # that size until it is truncated.
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        # The rebuilt database went through the write-ahead log.
+        if not _truncate_log(conn, 60):
+            log.warning("the write-ahead log is in use and could not be shrunk after the vacuum")
     finally:
         conn.close()
 
@@ -2091,17 +2179,14 @@ def get_trends(days: int = 7) -> dict[str, Any]:
     current_start_dt = today - timedelta(days=days - 1)
     current_end_dt = today + timedelta(days=1)
     previous_start_dt = current_start_dt - timedelta(days=days)
-    current_start = _fmt(current_start_dt)
     current_end = _fmt(current_end_dt)
     previous_start = _fmt(previous_start_dt)
-    previous_end = current_start
     conn = _connect()
-    cur_events = _daily_counts(conn, current_start, current_end)
-    cur_ips = _new_ip_counts(conn, current_start, current_end)
-    cur_auth = _daily_counts(conn, current_start, current_end, auth_only=True)
-    prev_events = _daily_counts(conn, previous_start, previous_end)
-    prev_ips = _new_ip_counts(conn, previous_start, previous_end)
-    prev_auth = _daily_counts(conn, previous_start, previous_end, auth_only=True)
+    daily = {
+        "events": _daily_counts(conn, previous_start, current_end),
+        "new_ips": _new_ip_counts(conn, previous_start, current_end),
+        "auth": _daily_counts(conn, previous_start, current_end, auth_only=True),
+    }
     series: list[dict[str, Any]] = []
     for offset in range(days):
         day = current_start_dt + timedelta(days=offset)
@@ -2110,21 +2195,11 @@ def get_trends(days: int = 7) -> dict[str, Any]:
             {
                 "date": key,
                 "label": day.strftime("%m-%d"),
-                "events": cur_events.get(key, 0),
-                "new_ips": cur_ips.get(key, 0),
-                "auth": cur_auth.get(key, 0),
+                **{name: counts.get(key, 0) for name, counts in daily.items()},
             }
         )
-    cur = {
-        "events": sum(cur_events.values()),
-        "new_ips": sum(cur_ips.values()),
-        "auth": sum(cur_auth.values()),
-    }
-    prev = {
-        "events": sum(prev_events.values()),
-        "new_ips": sum(prev_ips.values()),
-        "auth": sum(prev_auth.values()),
-    }
+    cur = {name: sum(row[name] for row in series) for name in daily}
+    prev = {name: sum(counts.values()) - cur[name] for name, counts in daily.items()}
     return {
         "days": days,
         "series": series,
