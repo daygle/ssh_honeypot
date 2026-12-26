@@ -1,6 +1,8 @@
 import re
 from collections import Counter
 
+import pytest
+
 from app import db
 
 
@@ -307,6 +309,85 @@ def test_credential_summary_reads_only_its_index_and_matches_the_events():
         plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)]
         # Older SQLite does not call it a covering index, but reads nothing else either.
         assert re.search("USING (COVERING )?INDEX idx_events_credentials", plan[0])
+
+
+@pytest.mark.parametrize("sort", ["time", "ip", "username"])
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+@pytest.mark.parametrize(
+    "filters",
+    [
+        {},
+        {"username": "o"},
+        {"credential": "1"},
+        {"username": "root", "credential": "p1"},
+        {"username": " ", "credential": ""},
+        {"username": "root", "method": "pubkey"},
+        {"ip": "8.8.8", "after": "2026-01-01T00:00:20Z"},
+        {"username": "nobody"},
+    ],
+)
+def test_credential_pages_match_the_events(filters, sort, direction):
+    rows = []
+    for i in range(120):
+        event = ("connect", "password", "password", "pubkey")[i * 7 % 4]
+        username = None if event == "connect" else ("root", "admin", "oracle", None)[i % 4]
+        rows.append((f"2026-01-01T00:00:{i * 13 % 40:02}Z", f"8.8.{i % 3 * 4}.8", event, username, f"p{i % 9}"))
+    conn = db._connect()
+    with conn:
+        conn.executemany(
+            "INSERT INTO events (id, ts, ip, event, username, detail) VALUES (?, ?, ?, ?, ?, ?)",
+            [(i, *row) for i, row in enumerate(rows, 1)],
+        )
+    wanted = {key: value.strip() for key, value in filters.items() if value.strip()}
+    expected = [
+        {"id": i, "ts": ts, "ip": ip, "username": username or ""}
+        for i, (ts, ip, event, username, detail) in enumerate(rows, 1)
+        if event != "connect"
+        and wanted.get("username", "") in (username or "")
+        and ("username" not in wanted or username)
+        and wanted.get("credential", "") in detail
+        and wanted.get("ip", "") in ip
+        and wanted.get("method", event) == event
+        and ts >= wanted.get("after", "")
+    ]
+    key = {"time": "ts"}.get(sort, sort)
+    expected.sort(key=lambda row: (row[key], row["id"]), reverse=direction == "desc")
+
+    seen, cursor = [], None
+    while True:
+        page, total, more = db.query_events_page(
+            filters, limit=25, credentials_only=True, sort=sort, direction=direction, cursor=cursor
+        )
+        assert total == len(expected)
+        seen += [row["id"] for row in page]
+        if not more:
+            break
+        cursor = db.decode_event_cursor(db.encode_event_cursor(sort, direction, page[-1]), sort, direction)
+    assert seen == [row["id"] for row in expected]
+
+
+@pytest.mark.parametrize(
+    ("filters", "count_index"),
+    [
+        ({}, "idx_events_event_"),
+        ({"username": "root"}, "idx_events_credentials"),
+        ({"username": "root", "method": "password"}, "idx_events_event_"),
+    ],
+)
+def test_newest_credentials_are_read_in_order_from_an_index(filters, count_index):
+    db.record_event("password", "8.8.8.8", username="root", detail="pw")
+    conn = db._connect()
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        db.query_events_page(filters, credentials_only=True)
+    finally:
+        conn.set_trace_callback(None)
+    count, listing = (
+        conn.execute("EXPLAIN QUERY PLAN " + sql).fetchone()["detail"] for sql in statements
+    )
+    assert count_index in count
+    assert "INDEX idx_events_event_ts (event=?" in listing
 
 
 def test_empty_database_summary():
