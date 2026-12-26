@@ -140,6 +140,9 @@ jobs:
       - name: Compose Records Real Client Addresses
         run: sudo bash tests/compose_client_addresses.sh daygle-ssh-honeypot:ci
 
+      - name: TLS Overlay Keeps the LAN Filter
+        run: sudo bash tests/compose_tls.sh daygle-ssh-honeypot:ci
+
       - name: Container Logs
         if: always()
         run: docker logs smoke

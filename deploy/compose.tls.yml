@@ -1,7 +1,9 @@
 # Overlay: put the dashboard behind Caddy with automatic TLS.
 #
-#   DOMAIN=honeypot.example.com \
-#     docker compose -f docker-compose.yml -f deploy/compose.tls.yml up -d
+# Add these lines to .env, so that every docker compose command includes it:
+#
+#   COMPOSE_FILE=docker-compose.yml:deploy/compose.tls.yml
+#   DOMAIN=honeypot.example.com
 #
 # Keep SSH published and route dashboard traffic through Caddy only.
 services:
@@ -20,10 +22,13 @@ services:
     depends_on:
       - daygle-ssh-honeypot
     ports:
-      - "80:80"
-      - "443:443"
+      # HONEYPOT_IPV6=false leaves the containers without IPv6. Docker would then
+      # relay IPv6 visitors from its own private address, which passes the LAN
+      # filter, so publish on IPv4 only whenever that variable is set.
+      - "${HONEYPOT_IPV6:+0.0.0.0:}80:80"
+      - "${HONEYPOT_IPV6:+0.0.0.0:}443:443"
     environment:
-      DOMAIN: ${DOMAIN:-localhost}
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env to the dashboard host name}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
