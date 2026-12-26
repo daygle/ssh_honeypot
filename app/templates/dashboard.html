@@ -2142,9 +2142,28 @@
       </li>`).join('') : '<li class="empty">No source IPs recorded yet.</li>';
   }
 
+  // Overview figures read the whole event table, so only pages that show them
+  // ask for them. The rest poll something small to notice a lost session or server.
+  const LIVE_URL = $('#offenders') || $('#feed-list') ? '/api/stats'
+    : RECENT_LIVE ? '/api/recent' : '/api/honeypot-settings';
+  let refreshing = null;
+
+  // One request at a time. A caller that just changed something still gets a
+  // request that started after its change.
   async function refresh() {
+    while (refreshing) await refreshing;
+    refreshing = loadLive();
+    await refreshing;
+    refreshing = null;
+  }
+
+  function poll() {
+    if (!document.hidden && !refreshing) refresh();
+  }
+
+  async function loadLive() {
     try {
-      const res = await fetch('/api/stats', { cache: 'no-store' });
+      const res = await fetch(LIVE_URL, { cache: 'no-store' });
       if (res.status === 401) {
         // The session expired or was signed out elsewhere; ask for sign-in again.
         window.location.assign('/login?next=' + encodeURIComponent(location.pathname + location.search));
@@ -2598,9 +2617,8 @@
   tickClock();
   setInterval(tickClock, 1000);
   refresh();
-  // Hidden tabs skip the poll, which aggregates the whole event table.
-  setInterval(() => { if (!document.hidden) refresh(); }, 30000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+  setInterval(poll, 30000);
+  document.addEventListener('visibilitychange', poll);
 </script>
 </body>
 </html>

@@ -1529,6 +1529,16 @@ def api_stats(request: Request) -> Any:
     return stats
 
 
+@app.get("/api/recent")
+def api_recent(request: Request) -> Any:
+    """The live part of the Activity page, without the overview's full-table figures."""
+    if setup_required():
+        return setup_response()
+    if dashboard_requires_auth(request):
+        return api_auth_error()
+    return db.get_recent(EVENTS_PER_PAGE)
+
+
 @app.get("/api/ips")
 def api_ips(
     request: Request,

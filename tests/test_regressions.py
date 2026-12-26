@@ -16,6 +16,7 @@ import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -538,6 +539,114 @@ def test_blank_flag_does_not_disable_the_lan_filter(monkeypatch):
     monkeypatch.setenv("EXAMPLE_FLAG", "")
     assert config._flag("EXAMPLE_FLAG", True, blank=True) is True
     assert config._flag("EXAMPLE_FLAG", True) is False
+
+
+# Large databases -------------------------------------------------------------
+
+
+def _fill(rows) -> None:
+    with db._connect() as conn:
+        conn.executemany("INSERT INTO events (ts, ip, event) VALUES (?, ?, ?)", rows)
+
+
+@pytest.mark.parametrize(
+    "delete", [lambda: db.delete_events_older_than(24), lambda: db.delete_events_for_ips(["1.1.1.1", "2.2.2.2"])]
+)
+def test_large_deletions_let_other_writes_in(monkeypatch, delete):
+    _fill([("2020-01-01T00:00:00Z", f"{1 + i % 2}.{1 + i % 2}.{1 + i % 2}.{1 + i % 2}", "connect") for i in range(95)])
+    monkeypatch.setattr(db, "_BATCH_MIN", 10)
+    monkeypatch.setattr(db, "_BATCH_MAX", 10)
+    pauses = []
+    other = sqlite3.connect(config.DB_PATH, timeout=0)
+
+    def pause(seconds):
+        pauses.append(seconds)
+        other.execute(
+            "INSERT INTO events (ts, ip, event) VALUES (?, '9.9.9.9', 'connect')", (db.now_iso(),)
+        )
+        other.commit()
+
+    monkeypatch.setattr(db.time, "sleep", pause)
+    try:
+        assert delete() == 95
+    finally:
+        other.close()
+    assert len(pauses) == 9
+    assert [row["ip"] for row in db.get_ip_rows()] == ["9.9.9.9"]
+    assert db.get_summary()["events_total"] == 9
+    assert os.path.getsize(f"{config.DB_PATH}-wal") == 0
+
+
+def test_event_waits_for_a_long_lock_instead_of_being_lost():
+    db._writer.submit(lambda: db._connect().execute("PRAGMA busy_timeout = 20")).result()
+    locker = sqlite3.connect(config.DB_PATH)
+    try:
+        locker.execute("BEGIN IMMEDIATE")
+        future = db.submit_event("connect", "8.8.8.8", 1)
+        time.sleep(0.2)
+        assert not future.done()
+        locker.rollback()
+        assert future.result(5) > 0
+    finally:
+        locker.close()
+        db._writer.submit(lambda: db._connect().execute("PRAGMA busy_timeout = 15000")).result()
+    assert db.wait_for_pending()
+
+
+def test_log_is_emptied_once_another_checkpoint_or_reader_is_done():
+    _fill([("2020-01-01T00:00:00Z", "1.1.1.1", "connect")])
+    reader = sqlite3.connect(config.DB_PATH, check_same_thread=False, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT COUNT(*) FROM events").fetchone()
+    _fill([("2020-01-01T00:00:00Z", "1.1.1.1", "connect")] * 100)
+    assert db._truncate_log(db._connect()) is False
+    release = threading.Timer(0.6, lambda: reader.execute("COMMIT"))
+    release.start()
+    try:
+        assert db._truncate_log(db._connect(), 10) is True
+    finally:
+        release.join()
+        reader.close()
+    assert os.path.getsize(f"{config.DB_PATH}-wal") == 0
+    assert db._connect().execute("PRAGMA busy_timeout").fetchone()[0] == 15000
+
+
+def test_overview_figures_match_the_events():
+    now = datetime.now(UTC)
+    rows = []
+    for i in range(400):
+        ts = (now - timedelta(hours=i * 3 + 1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows.append((ts, f"8.8.{i % 7}.{i % 13}", ("connect", "password", "pubkey", "connect")[i % 4]))
+    _fill(rows)
+    cutoff = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    ips = {ip for _, ip, _ in rows}
+    connects = {ip: sum(r[1] == ip and r[2] == "connect" for r in rows) for ip in ips}
+    last = {ip: max(r[0] for r in rows if r[1] == ip) for ip in ips}
+
+    summary = db.get_summary(ip_limit=10)
+
+    assert summary["events_total"] == 400
+    assert summary["connections_total"] == 200
+    assert summary["auth_total"] == 200
+    assert summary["connections_24h"] == sum(r[0] >= cutoff and r[2] == "connect" for r in rows)
+    assert summary["auth_24h"] == sum(r[0] >= cutoff and r[2] != "connect" for r in rows)
+    assert summary["unique_ips"] == summary["ips_total"] == len(ips)
+    assert summary["unique_ips_24h"] == len({r[1] for r in rows if r[0] >= cutoff})
+    assert summary["last_seen"] == rows[0][0]
+    assert summary["ips_truncated"] is True
+    assert [r["ip"] for r in summary["ips"]] == sorted(ips, key=last.get, reverse=True)[:10]
+    assert [r["ip"] for r in summary["top_ips"]] == sorted(ips, key=lambda ip: (connects[ip], last[ip]), reverse=True)[:8]
+    assert set(summary["ips"][0]) == {"ip", "connections", "auth_attempts", "first_seen", "last_seen"}
+    assert len(db.get_summary(ip_limit=0)["ips"]) == len(ips)
+
+
+def test_recent_events_need_a_login(client):
+    db.record_event("connect", "8.8.8.8", 1)
+    body = client.get("/api/recent").json()
+    assert body["events_total"] == 1
+    assert [row["ip"] for row in body["recent"]] == ["8.8.8.8"]
+    client.auth = None
+    assert client.get("/api/recent").status_code == 401
 
 
 # Rendering -------------------------------------------------------------------
