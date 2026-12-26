@@ -128,6 +128,33 @@ def test_version_1_database_gains_the_admin_tables_through_migration_2(tmp_path,
         assert db.admin_session_username("a" * 64) == "admin"
 
 
+def test_migration_7_swaps_an_index_and_leaves_no_large_log(tmp_path, monkeypatch):
+    path = tmp_path / "release-6.db"
+    raw = sqlite3.connect(path)
+    try:
+        for version, _, apply in db.MIGRATIONS[:6]:
+            apply(raw)
+            raw.execute(f"PRAGMA user_version = {version}")
+        raw.executemany(
+            "INSERT INTO events (ts, ip, event, username, detail) VALUES ('2020-01-01T00:00:00Z', '8.8.8.8', ?, ?, ?)",
+            [("password", "root", f"pw{i % 50}") for i in range(2000)] + [("connect", None, None)] * 10,
+        )
+        raw.commit()
+    finally:
+        raw.close()
+
+    with _database(path, tmp_path, monkeypatch):
+        db.init_db()
+
+        indexes = {row["name"] for row in db._connect().execute("PRAGMA index_list(events)")}
+        assert "idx_events_ts_id" not in indexes
+        assert "idx_events_credentials" in indexes
+        assert db.get_credential_summary(1)["pairs"] == [{"username": "root", "detail": "pw0", "count": 40}]
+        assert db.get_summary()["events_total"] == 2010
+        # The index went through the log; only later small writes remain in it.
+        assert (tmp_path / "release-6.db-wal").stat().st_size < 100_000
+
+
 def test_migration_3_removes_unknown_ip_events(tmp_path, monkeypatch):
     path = tmp_path / "release-2.db"
     raw = sqlite3.connect(path)

@@ -1,3 +1,6 @@
+import re
+from collections import Counter
+
 from app import db
 
 
@@ -228,7 +231,15 @@ def test_keyset_paging_indexes_exist_and_serve_ip_order():
         row["name"]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
     }
-    assert {"idx_events_ts_id", "idx_events_ip_id", "idx_events_event_id"} <= names
+    assert {"idx_events_ts", "idx_events_ip_id", "idx_events_event_id"} <= names
+    # Every index ends in the row id, so this one would repeat idx_events_ts.
+    assert "idx_events_ts_id" not in names
+
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT * FROM events WHERE ts < 'b' OR (ts = 'b' AND id < 5) "
+        "ORDER BY ts DESC, id DESC LIMIT 25"
+    ).fetchall()
+    assert [row["detail"] for row in plan] == ["SEARCH events USING INDEX idx_events_ts (ts<?)"]
 
     plan = conn.execute(
         "EXPLAIN QUERY PLAN SELECT id FROM events WHERE ip = ? ORDER BY ip ASC, id ASC LIMIT 25",
@@ -259,6 +270,43 @@ def test_credential_summary_counts_top_usernames_passwords_and_pairs():
         {"username": "root", "detail": "123456", "count": 2},
         {"username": "admin", "detail": "ssh-ed25519 AAA", "count": 1},
     ]
+
+
+def test_credential_summary_reads_only_its_index_and_matches_the_events():
+    names = [None, "", "root", "admin", "test", "Root"]
+    details = ["123456", "", None, "admin", "toor", "pass", "qwerty"]
+    rows = [
+        (("password", "pubkey", "connect")[i % 3 if i % 4 else 0], names[i * 7 % 6], details[i * i % 7])
+        for i in range(300)
+    ]
+    conn = db._connect()
+    with conn:
+        conn.executemany(
+            "INSERT INTO events (ts, ip, event, username, detail) VALUES ('2026-01-01T00:00:00Z', '8.8.8.8', ?, ?, ?)",
+            rows,
+        )
+    tried = [(username, detail) for event, username, detail in rows if event != "connect"]
+
+    def expected(values):
+        return sorted(Counter(values).items(), key=lambda item: (-item[1], item[0]))[:5]
+
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        summary = db.get_credential_summary()
+    finally:
+        conn.set_trace_callback(None)
+
+    assert [(r["value"], r["count"]) for r in summary["usernames"]] == expected(u for u, _ in tried if u)
+    assert [(r["value"], r["count"]) for r in summary["passwords"]] == expected(d for _, d in tried if d)
+    assert [((r["username"], r["detail"]), r["count"]) for r in summary["pairs"]] == expected(
+        (u, d) for u, d in tried if u and d
+    )
+    assert len(statements) == 3
+    for sql in statements:
+        plan = [row["detail"] for row in conn.execute("EXPLAIN QUERY PLAN " + sql)]
+        # Older SQLite does not call it a covering index, but reads nothing else either.
+        assert re.search("USING (COVERING )?INDEX idx_events_credentials", plan[0])
 
 
 def test_empty_database_summary():
