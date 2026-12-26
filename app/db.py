@@ -1592,9 +1592,18 @@ def query_events_page(
     direction = "asc" if direction == "asc" else "desc"
     where, params = _event_where(filters, credentials_only=credentials_only)
     conn = _connect()
-    count_sql = f"SELECT COUNT(*) AS c FROM events{where}"  # nosec B608  # noqa: S608
-    total_row = conn.execute(count_sql, params).fetchone()
-    total = int(total_row["c"]) if total_row else 0
+    # For credentials SQLite prefers an index on the event type alone, which means
+    # looking up and sorting every attempt. Name the ones that avoid that.
+    active = {key for key, value in (filters or {}).items() if value.strip()}
+    count_index = list_index = ""
+    if credentials_only and active and active <= {"username", "credential"}:
+        count_index = " INDEXED BY idx_events_credentials"
+    if credentials_only and sort == "time":
+        list_index = " INDEXED BY idx_events_event_ts"
+    count_sql = f"SELECT COUNT(*) AS c FROM events{count_index}{where}"  # nosec B608  # noqa: S608
+    total = int(conn.execute(count_sql, params).fetchone()["c"])
+    if not total:
+        return [], 0, False
     column = EVENT_SORT_COLUMNS[sort]
     clauses = where
     query_params: list[Any] = list(params)
@@ -1610,7 +1619,7 @@ def query_events_page(
     if reverse:
         order_dir = "ASC" if order_dir == "DESC" else "DESC"
     fetch_limit = max(1, limit)
-    select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events{clauses} ORDER BY {column} {order_dir}, id {order_dir} LIMIT ?"  # nosec B608  # noqa: S608
+    select_sql = f"SELECT id, ts, ip, ip_port, event, username, detail, client_version FROM events{list_index}{clauses} ORDER BY {column} {order_dir}, id {order_dir} LIMIT ?"  # nosec B608  # noqa: S608
     rows = conn.execute(select_sql, [*query_params, fetch_limit + 1]).fetchall()
     has_more = len(rows) > fetch_limit
     result = [dict(row) for row in rows[:fetch_limit]]
