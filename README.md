@@ -129,6 +129,21 @@ host: without it there is no way back from a migration you regret.
 3. Read the one-time token with `docker compose exec daygle-ssh-honeypot cat /data/setup_token`. Paste it into the form at `/setup`, then create your administrator account. Existing installations without an account also require this step. Old token URLs no longer work.
 4. After setup, sign in with that account at `http://your-server:8080`; use **Sign out** in the top nav, or under **Settings → Security**, to end the session. To read the IP list open `http://your-server:8080/ssh-blocklist.txt`; it needs no sign-in. A firewall can also consume the `blocklist` CLI (see [Blocklist enforcement](#blocklist-enforcement)).
 
+## Container limits
+
+Compose caps what the containers can use, so a flood on port 22 cannot starve
+the host. Set these in `.env` to change the honeypot's limits:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HONEYPOT_MEMORY` | `512m` | Memory limit. Normal use is around 100 MB |
+| `HONEYPOT_CPUS` | `1.0` | CPU cores. Must not exceed what the host has |
+
+If the memory limit is reached, Docker restarts the container. Raise it if you
+raise `HONEYPOT_MAX_CONNECTIONS`. Backup downloads and vacuum write a temporary
+copy of the database to the `daygle-data` volume, so they need that much free
+disk space.
+
 ## Development
 
 Without Docker, the app runs as a normal user with a high port for the decoy listener:
@@ -142,6 +157,20 @@ bandit -q -r app -ll
 pip-audit -r requirements.txt
 HONEYPOT_PORT=2222 python -m app
 ```
+
+The `.txt` requirements files pin every package, including indirect ones, with
+hashes for Linux and macOS. To change a dependency, edit the matching `.in` file
+and regenerate all three (a test checks that they agree):
+
+```bash
+pip install pip-tools
+for name in requirements requirements-dev requirements-browser; do
+  pip-compile --generate-hashes --strip-extras --allow-unsafe -o $name.txt $name.in
+done
+```
+
+A push to `main` or a `v*` tag publishes the image to GHCR, but only after the
+tests, scans and container checks in `ci.yml` have passed.
 
 ## Configuration
 

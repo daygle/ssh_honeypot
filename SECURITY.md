@@ -85,7 +85,8 @@ intentional:
   events table before replacing the live database, and copies the file beside it
   before renaming, so a bad or interrupted restore cannot truncate live data.
 - The container is deliberately hardened: unprivileged user, read-only
-  filesystem, dropped capabilities and `no-new-privileges`.
+  filesystem, dropped capabilities, `no-new-privileges` and memory, CPU and
+  process limits.
 
 Out of scope:
 
@@ -98,8 +99,10 @@ Out of scope:
 ## Dependency Updates
 
 Dependabot opens weekly update PRs for the Python, Docker and GitHub Actions
-dependencies. Requirements are pinned to exact versions for reproducible builds.
-CI runs `ruff`, `bandit`, `pip-audit` and the test suite with a coverage floor,
-and published images include provenance and an SBOM. Vulnerabilities in
+dependencies. Python packages are pinned with hashes, the base image by digest
+and the actions by commit. CI runs `ruff`, `bandit`, `pip-audit`, an image scan
+and the test suite with a coverage floor. An image is published only after all
+of them pass, and includes provenance and an SBOM. The image scan fails on
+critical vulnerabilities that have a released fix and lists the others. Vulnerabilities in
 dependencies that affect this project can also be reported through the private
 channel above.

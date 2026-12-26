@@ -1,0 +1,2 @@
+-r requirements-dev.in
+playwright==1.66.1

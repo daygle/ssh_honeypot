@@ -1,12 +1,16 @@
 version: 2
 updates:
-  # Python dependencies (requirements.txt / requirements-dev.txt)
+  # Python dependencies (requirements*.in and the .txt files locked from them).
+  # Grouped, because packages such as pydantic and pydantic-core must move together.
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      python:
+        patterns: ["*"]
 
-  # Docker base image (python:3.15-slim in the Dockerfile)
+  # Docker base image (tag and digest in the Dockerfile)
   - package-ecosystem: docker
     directory: "/"
     schedule:

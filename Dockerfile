@@ -1,4 +1,4 @@
-FROM python:3.15-slim
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -7,7 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /srv/daygle
 
 COPY requirements.txt ./
-RUN pip install -r requirements.txt
+RUN pip install --require-hashes -r requirements.txt
 
 COPY app ./app
 
@@ -19,7 +19,9 @@ RUN chmod -R a=rX /srv/daygle/app && \
 
 USER daygle
 
+# VACUUM writes a full copy of the database; /tmp is memory in the container.
 ENV DATA_DIR=/data \
+    SQLITE_TMPDIR=/data \
     WEB_PORT=8080 \
     HONEYPOT_PORT=22
 

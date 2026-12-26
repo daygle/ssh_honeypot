@@ -29,7 +29,12 @@ services:
       - no-new-privileges:true
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:size=64m
+    # A flood on port 22 must not starve the rest of the host. See README
+    # "Container limits" before raising HONEYPOT_MAX_CONNECTIONS.
+    mem_limit: ${HONEYPOT_MEMORY:-512m}
+    cpus: ${HONEYPOT_CPUS:-1.0}
+    pids_limit: 256
     logging:
       driver: json-file
       options:
