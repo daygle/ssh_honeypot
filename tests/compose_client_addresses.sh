@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start docker-compose.yml with IMAGE and check that an IPv4 and an IPv6 client
-# are recorded under their own addresses. Needs root, Docker and free port 2222.
+# are recorded under their own addresses. Needs root, Docker and free port 2223.
 set -euo pipefail
 
 IMAGE=${1:?usage: $0 IMAGE}
@@ -20,7 +20,7 @@ services:
   daygle-ssh-honeypot:
     image: $IMAGE
     container_name: addresscheck
-    ports: !override ["2222:22"]
+    ports: !override ["2223:22"]
 EOF
 
 ip netns add hpclient
@@ -34,7 +34,7 @@ ip -n hpclient link set hpveth1 up
 
 "${compose[@]}" --progress quiet up --detach --no-build --wait
 for host in 198.18.0.1 2001:db8:1::1; do
-  banner=$(ip netns exec hpclient timeout 20 bash -c "exec 3<>/dev/tcp/$host/2222; head -c 8 <&3") || true
+  banner=$(ip netns exec hpclient timeout 20 bash -c "exec 3<>/dev/tcp/$host/2223; head -c 8 <&3") || true
   if [ "$banner" != "SSH-2.0-" ]; then
     echo "no SSH banner from $host" >&2
     exit 1
