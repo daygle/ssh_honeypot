@@ -36,7 +36,7 @@ log = logging.getLogger("daygle.db")
 # running every migration in order. To change the schema, append a migration and
 # bump SCHEMA_VERSION - never edit a released migration, because databases that
 # already applied it will not run it again.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def _schema_v1(conn: sqlite3.Connection) -> None:
@@ -169,6 +169,19 @@ def _schema_v6(conn: sqlite3.Connection) -> None:
     )
 
 
+def _schema_v7(conn: sqlite3.Connection) -> None:
+    """An index that holds everything the credential summary reads.
+
+    ``idx_events_ts_id`` goes: every index already ends in the row id, so it
+    repeated ``idx_events_ts``. That frees more space than the new one takes.
+    """
+    conn.execute("DROP INDEX IF EXISTS idx_events_ts_id")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_events_credentials ON events (detail, username) "
+        "WHERE event IN ('password', 'pubkey')"
+    )
+
+
 # (version, description, apply) in ascending order. Versions are never reused,
 # reordered or skipped: the runner stops at SCHEMA_VERSION.
 MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = (
@@ -178,6 +191,7 @@ MIGRATIONS: tuple[tuple[int, str, Callable[[sqlite3.Connection], None]], ...] = 
     (4, "manual blocklist entries", _schema_v4),
     (5, "keyset paging indexes on time, IP and event type", _schema_v5),
     (6, "subnet blocks, allowlist and saved filters", _schema_v6),
+    (7, "credential summary index", _schema_v7),
 )
 
 
@@ -219,6 +233,9 @@ def migrate(conn: sqlite3.Connection | None = None) -> int:
             target.rollback()
             raise
         applied += 1
+    if applied:
+        # Building an index writes it to the log first, which keeps that size.
+        _truncate_log(target, 5)
     return applied
 
 
@@ -1002,55 +1019,35 @@ def get_credential_summary(limit: int = 5) -> dict[str, list[dict[str, Any]]]:
     Each list is ordered by count descending, then value ascending, and holds
     at most ``limit`` rows.
     """
-    limit = max(1, limit)
     conn = _connect()
-    usernames = [
-        dict(row)
-        for row in conn.execute(
-            """
-            SELECT username AS value, COUNT(*) AS count
-            FROM events
+
+    def top(columns: str) -> list[dict[str, Any]]:
+        # SQLite would otherwise pick an index on the event type and look up
+        # every attempt in the table. The WHERE clause must repeat the index's.
+        # Usernames take a little longer than a second index would, but that one
+        # would slow down every large purge.
+        sql = f"""
+            SELECT {columns}, COUNT(*) AS count
+            FROM events INDEXED BY idx_events_credentials
             WHERE event IN ('password', 'pubkey')
-              AND username IS NOT NULL AND username != ''
-            GROUP BY username
-            ORDER BY count DESC, value ASC
+              AND {" AND ".join(f"{column} != ''" for column in columns.split(", "))}
+            GROUP BY {columns}
+            ORDER BY count DESC, {columns}
             LIMIT ?
-            """,
-            (limit,),
-        )
-    ]
-    passwords = [
-        dict(row)
-        for row in conn.execute(
-            """
-            SELECT detail AS value, COUNT(*) AS count
-            FROM events
-            WHERE event IN ('password', 'pubkey')
-              AND detail IS NOT NULL AND detail != ''
-            GROUP BY detail
-            ORDER BY count DESC, value ASC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-    ]
-    pairs = [
-        dict(row)
-        for row in conn.execute(
-            """
-            SELECT username, detail, COUNT(*) AS count
-            FROM events
-            WHERE event IN ('password', 'pubkey')
-              AND username IS NOT NULL AND username != ''
-              AND detail IS NOT NULL AND detail != ''
-            GROUP BY username, detail
-            ORDER BY count DESC, username ASC, detail ASC
-            LIMIT ?
-            """,
-            (limit,),
-        )
-    ]
-    return {"usernames": usernames, "passwords": passwords, "pairs": pairs}
+        """  # nosec B608  # noqa: S608
+        return [dict(row) for row in conn.execute(sql, (max(1, limit),))]
+
+    return {
+        "usernames": [
+            {"value": row["username"], "count": row["count"]}
+            for row in top("username")
+        ],
+        "passwords": [
+            {"value": row["detail"], "count": row["count"]}
+            for row in top("detail")
+        ],
+        "pairs": top("username, detail"),
+    }
 
 
 def _allowlist_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
