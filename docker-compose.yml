@@ -41,5 +41,14 @@ services:
         max-size: "10m"
         max-file: "3"
 
+# Without IPv6 here, Docker relays IPv6 clients through its own gateway address,
+# so every one of them would be recorded, limited and filtered as one local host.
+networks:
+  default:
+    enable_ipv6: ${HONEYPOT_IPV6:-true}
+    ipam:
+      config:
+        - subnet: fd7c:5a1e:90b3::/64
+
 volumes:
   daygle-data:

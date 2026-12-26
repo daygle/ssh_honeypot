@@ -69,28 +69,41 @@ def _client_version(conn: Any) -> str | None:
     return str(raw) if raw else None
 
 
+def _limit_key(ip: str) -> str:
+    """What HONEYPOT_MAX_PER_IP counts: an IPv4 address, or an IPv6 /64.
+
+    A single IPv6 host usually has a whole /64, so counting addresses would let
+    it take every slot.
+    """
+    if ":" not in ip:
+        return ip
+    return str(ipaddress.ip_network((ip, 64), strict=False))
+
+
 def _reserve(ip: str) -> bool:
     """Reserve a connection slot, or return False when a cap is exceeded."""
     global _active_connections
+    key = _limit_key(ip)
     with _conn_lock:
         if _active_connections >= config.HONEYPOT_MAX_CONNECTIONS:
             return False
-        if _active_per_ip.get(ip, 0) >= config.HONEYPOT_MAX_PER_IP:
+        if _active_per_ip.get(key, 0) >= config.HONEYPOT_MAX_PER_IP:
             return False
         _active_connections += 1
-        _active_per_ip[ip] = _active_per_ip.get(ip, 0) + 1
+        _active_per_ip[key] = _active_per_ip.get(key, 0) + 1
         return True
 
 
 def _release(ip: str) -> None:
     global _active_connections
+    key = _limit_key(ip)
     with _conn_lock:
         _active_connections = max(0, _active_connections - 1)
-        remaining = _active_per_ip.get(ip, 0) - 1
+        remaining = _active_per_ip.get(key, 0) - 1
         if remaining > 0:
-            _active_per_ip[ip] = remaining
+            _active_per_ip[key] = remaining
         else:
-            _active_per_ip.pop(ip, None)
+            _active_per_ip.pop(key, None)
 
 
 def active_connections() -> int:
@@ -265,11 +278,16 @@ async def start(settings: dict[str, Any] | None = None) -> Any:
         agent_forwarding=False,
         x11_forwarding=False,
         login_timeout=30,
+        # asyncssh refuses clients at random once 10 are waiting to log in, and
+        # never reports them. Here nobody ever logs in, so that would hide most
+        # of a busy scan. _reserve() applies our own limits and counts refusals.
+        max_startups=None,
+        per_source_max_startups=None,
         server_host_keys=[_load_or_create_host_key()],
         server_version=settings["banner"],
     )
     _acceptor = acceptor
-    log.info("honeypot listening on %s:%d", config.HONEYPOT_HOST, settings["port"])
+    log.info("honeypot listening on %s:%d", config.HONEYPOT_HOST or "*", settings["port"])
     return acceptor
 
 

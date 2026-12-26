@@ -2,9 +2,8 @@
 
 Only globally routable IPv4 addresses are emitted. Blocking loopback, RFC1918 or
 documentation ranges would either lock the operator out or be meaningless, and
-the decoy listens on IPv4 (`HONEYPOT_HOST` defaults to 0.0.0.0). Entries are
-parsed with `ipaddress` rather than trusted: they are attacker-influenced text
-that ends up in firewall rules.
+the firewall set holds IPv4 only. Entries are parsed with `ipaddress` rather than
+trusted: they are attacker-influenced text that ends up in firewall rules.
 """
 
 from __future__ import annotations

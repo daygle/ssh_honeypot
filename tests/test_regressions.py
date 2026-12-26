@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sqlite3
 import stat
 import threading
@@ -20,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
-from app import blocklist, config, db, honeypot, maintenance, web
+from app import blocklist, config, db, honeypot, maintenance, metrics, web
 
 ADMIN = ("admin", "a-long-test-password")
 
@@ -294,6 +295,75 @@ def test_stopping_the_listener_does_not_wait_for_idle_clients():
         return elapsed
 
     assert asyncio.run(scenario()) < 5
+
+
+async def _read_banner(host: str, port: int) -> tuple[bytes, asyncio.StreamWriter]:
+    reader, writer = await asyncio.open_connection(host, port)
+    return await asyncio.wait_for(reader.read(8), 10), writer
+
+
+def test_a_busy_scan_is_recorded_in_full(monkeypatch):
+    """asyncssh limits clients waiting to log in, which is everyone here."""
+    clients = 150
+    monkeypatch.setattr(config, "HONEYPOT_MAX_PER_IP", clients)
+    monkeypatch.setattr(config, "HONEYPOT_MAX_CONNECTIONS", clients)
+
+    async def scenario() -> list[bytes]:
+        port = (await honeypot.start({"port": 0, "banner": "Example"})).get_port()
+        try:
+            opened = [await _read_banner("127.0.0.1", port) for _ in range(clients)]
+            refused, writer = await _read_banner("127.0.0.1", port)
+            for _, held in [*opened, (refused, writer)]:
+                held.close()
+            await asyncio.sleep(0.2)
+            return [banner for banner, _ in opened]
+        finally:
+            await honeypot.stop()
+
+    assert asyncio.run(scenario()) == [b"SSH-2.0-"] * clients
+    assert db.wait_for_pending()
+    with db._connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == clients
+    # The next client is over our own limit, which is counted.
+    assert "daygle_connections_rejected_total 1\n" in metrics.render()
+
+
+def test_default_host_listens_on_ipv4_and_ipv6(monkeypatch):
+    try:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6) as probe:
+            port = probe.getsockname()[1]
+    except OSError:
+        pytest.skip("this host has no IPv6")
+    monkeypatch.setattr(config, "HONEYPOT_HOST", "")
+
+    async def scenario() -> list[bytes]:
+        await honeypot.start({"port": port, "banner": "Example"})
+        try:
+            opened = [await _read_banner(host, port) for host in ("127.0.0.1", "::1")]
+            for _, writer in opened:
+                writer.close()
+            await asyncio.sleep(0.2)
+            return [banner for banner, _ in opened]
+        finally:
+            await honeypot.stop()
+
+    assert asyncio.run(scenario()) == [b"SSH-2.0-"] * 2
+    assert db.wait_for_pending()
+    with db._connect() as conn:
+        found = {row["ip"] for row in conn.execute("SELECT ip FROM events")}
+    assert found == {"127.0.0.1", "::1"}
+
+
+def test_connection_limit_counts_an_ipv6_network_once(monkeypatch):
+    monkeypatch.setattr(config, "HONEYPOT_MAX_PER_IP", 1)
+    assert honeypot._reserve("2001:db8::1")
+    try:
+        assert not honeypot._reserve("2001:db8::2")
+        assert honeypot._reserve("2001:db8:0:1::1")
+        honeypot._release("2001:db8:0:1::1")
+    finally:
+        honeypot._release("2001:db8::1")
+    assert honeypot._active_per_ip == {}
 
 
 def test_banner_must_be_printable_ascii(client):
