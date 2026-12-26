@@ -100,6 +100,9 @@ curl -s localhost:8080/healthz
 docker compose logs | grep "honeypot listening on"
 ```
 
+With the [TLS overlay](#reverse-proxy-with-tls), open the dashboard at your
+domain instead of the first command. Port 8080 is not published there.
+
 `/healthz` is not enough on its own - it reports ok whenever the web process
 answers, and a honeypot that failed to bind its port still answers. The
 `honeypot listening on` line is what proves the decoy is listening.
@@ -153,6 +156,8 @@ as local. The blocklist still covers IPv4 only.
 
 This needs Docker Engine 27 or later. If the host's kernel has IPv6 disabled and
 Compose cannot create the network, set `HONEYPOT_IPV6=false` in `.env`.
+Otherwise leave it unset: setting it also makes the TLS overlay listen on IPv4
+only, so that relayed visitors cannot pass the LAN filter.
 
 Updating as usual recreates the network. If your Compose version refuses to, run
 `docker compose down` first; that keeps the recorded events.
@@ -413,17 +418,23 @@ blocking an address also stops collecting data from it.
 ### Reverse proxy with TLS
 
 Do not expose port `8080` directly. The bundled [`deploy/Caddyfile`](deploy/Caddyfile)
-terminates TLS and forwards to the app:
+terminates TLS and forwards to the app. Add these lines to `.env`, with your own
+domain, then run `docker compose up -d`:
 
-```bash
-DOMAIN=honeypot.example.com \
-  docker compose -f docker-compose.yml -f deploy/compose.tls.yml up -d
 ```
+COMPOSE_FILE=docker-compose.yml:deploy/compose.tls.yml
+DOMAIN=honeypot.example.com
+```
+
+Keep both lines in `.env` rather than on the command line. Every other
+`docker compose` command in this README, updates included, then uses the overlay
+too. An update without it publishes port 8080 again and the domain answers 403.
 
 Caddy obtains a certificate automatically for a public domain and sets HSTS and
 the other security headers. The overlay sets `TRUSTED_PROXIES=172.16.0.0/12` so
-auth throttling and request logs see the real client address from
-`X-Forwarded-For`; adjust it if your Docker network uses a different range. The
+the LAN filter and auth throttling see the real client address from
+`X-Forwarded-For`; adjust it if your Docker network uses a different range.
+Request logs show Caddy's address instead. The
 TLS overlay requires Docker Compose 2.24.4 or newer. It keeps SSH on port 22
 and removes the direct host mapping for dashboard port 8080.
 
@@ -432,7 +443,9 @@ assumes a Docker bridge in `172.16.0.0/12`. Narrow this to the proxy address
 where possible. Configure the proxy to overwrite client-supplied forwarding
 headers. Missing or invalid client addresses from a trusted proxy are denied.
 The TLS overlay keeps the LAN restriction. Use split DNS for LAN access via
-a domain and limit inbound HTTPS at the firewall.
+a domain. You can close port 443 to the internet, but keep port 80 open:
+the certificate authority must reach one of them to issue and renew the
+certificate. Port 80 only answers those checks and redirects to HTTPS.
 
 ### Maintenance CLI
 
