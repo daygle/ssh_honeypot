@@ -35,7 +35,8 @@ HOST_KEY_PATH = Path(os.environ.get("HOST_KEY_PATH", str(DATA_DIR / "host_key"))
 # Honeypot (decoy SSH listener) ---------------------------------------------
 
 HONEYPOT_ENABLED = _flag("HONEYPOT_ENABLED", True)
-HONEYPOT_HOST = os.environ.get("HONEYPOT_HOST", "0.0.0.0")  # nosec B104  # noqa: S104 - decoy accepts internet traffic
+# Empty listens on every IPv4 and IPv6 address.
+HONEYPOT_HOST = os.environ.get("HONEYPOT_HOST", "").strip()
 HONEYPOT_PORT = _int("HONEYPOT_PORT", 22)
 # Advertised SSH banner. Many scanners fingerprint the server first; a
 # plausibly boring banner keeps them talking. Exclude the "SSH-2.0-" protocol

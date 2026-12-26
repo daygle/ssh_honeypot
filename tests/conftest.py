@@ -4,6 +4,8 @@ import tempfile
 # Configure before any app module is imported: isolated DB, ephemeral honeypot port.
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="daygle-test-"))
 os.environ.setdefault("HONEYPOT_PORT", "0")
+# Port 0 would pick a different port for each address family.
+os.environ.setdefault("HONEYPOT_HOST", "127.0.0.1")
 # Background retention runs on startup and can race with test fixtures that seed
 # old events and then change the retention window. Tests call the retention
 # helper directly when they need it.

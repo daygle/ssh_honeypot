@@ -144,6 +144,19 @@ raise `HONEYPOT_MAX_CONNECTIONS`. Backup downloads and vacuum write a temporary
 copy of the database to the `daygle-data` volume, so they need that much free
 disk space.
 
+## IPv6
+
+Compose gives the containers an IPv6 network, so IPv6 attackers are recorded
+under their own address. Without it, Docker relays them all through its gateway
+(`172.x.0.1`), and the LAN filter would treat IPv6 visitors behind the TLS proxy
+as local. The blocklist still covers IPv4 only.
+
+This needs Docker Engine 27 or later. If the host's kernel has IPv6 disabled and
+Compose cannot create the network, set `HONEYPOT_IPV6=false` in `.env`.
+
+Updating as usual recreates the network. If your Compose version refuses to, run
+`docker compose down` first; that keeps the recorded events.
+
 ## Development
 
 Without Docker, the app runs as a normal user with a high port for the decoy listener:
@@ -178,7 +191,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `HONEYPOT_HOST` | `0.0.0.0` | Address the decoy SSH service binds to |
+| `HONEYPOT_HOST` | empty | Address the decoy SSH service binds to; empty means every IPv4 and IPv6 address |
 | `HONEYPOT_PORT` | `22` | Port the decoy SSH service listens on |
 | `HONEYPOT_BANNER` | `OpenSSH_8.9p1 Ubuntu-3ubuntu0.6` | Banner shown to scanners, without the `SSH-2.0-` prefix (asyncssh adds that) |
 | `HONEYPOT_ENABLED` | `1` | Set `0` to run the dashboard alone |
@@ -208,7 +221,7 @@ Environment variables (set under `environment:` in `docker-compose.yml`):
 | `MIN_FREE_MB` | `256` | Delete oldest events when free disk plus reusable database space drops below this (0 disables) |
 | `EVENT_QUEUE_SIZE` | `10000` | Bounded DB write queue; excess events are dropped and counted |
 | `HONEYPOT_MAX_CONNECTIONS` | `256` | Concurrent connections accepted by the decoy |
-| `HONEYPOT_MAX_PER_IP` | `20` | Concurrent decoy connections per source IP |
+| `HONEYPOT_MAX_PER_IP` | `20` | Concurrent decoy connections per IPv4 address or IPv6 /64 |
 | `DASHBOARD_IP_LIMIT` | `200` | Per-IP rows rendered on the dashboard |
 | `API_IP_LIMIT` | `5000` | Maximum `/api/ips` page size |
 | `BACKUP_KEEP` | `0` | Default `--keep` for `maintenance.py backup`: how many auto-named backups to retain (0 keeps all) |

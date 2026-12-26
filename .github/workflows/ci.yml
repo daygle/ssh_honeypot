@@ -136,6 +136,10 @@ jobs:
           python3 -c 'import sqlite3, sys; assert sqlite3.connect(sys.argv[1]).execute("PRAGMA integrity_check").fetchone() == ("ok",)' "$RUNNER_TEMP/backup.db"
           docker exec smoke python -m app.maintenance vacuum
 
+      # Clients come from a separate network namespace, like internet traffic.
+      - name: Compose Records Real Client Addresses
+        run: sudo bash tests/compose_client_addresses.sh daygle-ssh-honeypot:ci
+
       - name: Container Logs
         if: always()
         run: docker logs smoke
