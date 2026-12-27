@@ -10,3 +10,26 @@ data/
 # Local compose environment, which may hold WEB_ADMIN_PASS.
 .env
 .freebuff/
+
+# Secrets and private keys
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_dsa
+id_ecdsa
+id_ecdsa_sk
+id_ed25519
+id_ed25519_sk
+.ssh/
+
+# Editor, system and log files
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+*.log
