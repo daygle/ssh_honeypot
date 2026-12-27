@@ -21,8 +21,8 @@ component (honeypot, dashboard, Docker setup) and any suggested fix.
 
 ## What to Expect
 
-- Acknowledgement within 7 days.
-- A fix or mitigation plan for confirmed issues, typically within 30 days.
+- No guaranteed response time, because this is a small project.
+- A fix or mitigation plan for confirmed issues, as soon as we can.
 - Coordinated disclosure: please allow time for a fix before publishing details.
 
 ## Scope Notes
