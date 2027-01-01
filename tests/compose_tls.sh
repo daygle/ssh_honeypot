@@ -31,8 +31,8 @@ services:
   caddy:
     container_name: tlscheck-caddy
     ports: !override
-      - "${HONEYPOT_IPV6:+0.0.0.0:}${TLS_HTTP_PORT}:80"
-      - "${HONEYPOT_IPV6:+0.0.0.0:}${TLS_HTTPS_PORT}:443"
+      - "\${HONEYPOT_IPV6:+0.0.0.0:}${TLS_HTTP_PORT}:80"
+      - "\${HONEYPOT_IPV6:+0.0.0.0:}${TLS_HTTPS_PORT}:443"
 EOF
 
 if message=$("${compose[@]}" config --quiet 2>&1) || [[ $message != *"set DOMAIN in .env"* ]]; then
