@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start docker-compose.yml with the TLS overlay and IMAGE, and check who reaches
-# the dashboard over HTTPS. Needs root, Docker and free ports 80, 443 and 2223.
+# the dashboard over HTTPS. Needs root, Docker and free ports 2223 and two local ports.
 set -euo pipefail
 
 IMAGE=${1:?usage: $0 IMAGE}
@@ -17,6 +17,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Let Docker pick free local ports for Caddy. Hosted runners often already use
+# port 443, and this test only needs to avoid clashing with the runner.
+read -r TLS_HTTP_PORT TLS_HTTPS_PORT < <(python3 -c 'import socket; ss=[socket.socket() for _ in range(2)]; [s.bind(("127.0.0.1", 0)) for s in ss]; print(*(s.getsockname()[1] for s in ss)); [s.close() for s in ss]')
+export TLS_HTTP_PORT TLS_HTTPS_PORT
+
 cat >"$override" <<EOF
 services:
   daygle-ssh-honeypot:
@@ -25,6 +30,9 @@ services:
     ports: !override ["2223:22"]
   caddy:
     container_name: tlscheck-caddy
+    ports: !override
+      - "\${HONEYPOT_IPV6:+0.0.0.0:}${TLS_HTTP_PORT}:80"
+      - "\${HONEYPOT_IPV6:+0.0.0.0:}${TLS_HTTPS_PORT}:443"
 EOF
 
 if message=$("${compose[@]}" config --quiet 2>&1) || [[ $message != *"set DOMAIN in .env"* ]]; then
@@ -52,7 +60,7 @@ visit() {
   local host status
   for host in 192.168.231.1 198.18.1.1 '[fd5e:21c7:4a0b::1]' '[2001:db8:231::1]'; do
     status=$(ip netns exec hptls curl --insecure --silent --max-time 15 --output /dev/null \
-      --write-out '%{http_code}' --resolve "localhost:443:$host" https://localhost/healthz) || true
+      --write-out '%{http_code}' --resolve "localhost:$TLS_HTTPS_PORT:$host" "https://localhost:$TLS_HTTPS_PORT/healthz") || true
     printf '%s ' "$status"
   done
 }
