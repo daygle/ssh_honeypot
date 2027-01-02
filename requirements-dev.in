@@ -1,5 +1,5 @@
 -r requirements.in
-httpx2==2.18.1
+httpx2==2.18.4
 pytest==9.2.0
 pytest-cov==7.1.0
 bandit==1.9.4
